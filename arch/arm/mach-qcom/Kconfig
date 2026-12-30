@@ -21,4 +21,16 @@ config ARCH_QCOM_RESERVE_SMEM
 	  Reserve 2MB at the beginning of the System RAM for shared mem.
 	  This is required on IPQ40xx, MSM8x60 and MSM8960 platforms.
 
+config MSM8974_LIQUID_BRINGUP
+	bool "Experimental MSM8974 LIQUID hardware diagnostics"
+	depends on USB_DWC3_QCOM=y && SPMI=y
+	depends on DEBUG_FS && WATCHDOG
+	help
+	  Enable the board-specific USB PHY sequence, reserved-RAM console,
+	  and timed watchdog recovery used during LIQUID development.
+	  These helpers run only with qcom-msm8974-liquid-bringup.dtb.
+	  They access fixed register addresses and reset to the bootloader
+	  after 120 seconds unless explicitly disabled through sysfs.
+	  No raw block-device logging is included. Say N for normal kernels.
+
 endif

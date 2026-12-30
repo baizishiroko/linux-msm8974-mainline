@@ -1,0 +1,66 @@
+--- a/block/partitions/efi.c
++++ b/block/partitions/efi.c
+@@ -101,2 +101,57 @@
+ #include "check.h"
+ #include "efi.h"
++#include <linux/moduleparam.h>
++#include <linux/reboot.h>
++#include <linux/workqueue.h>
++
++static bool trial_keep;
++module_param(trial_keep, bool, 0600);
++
++static void liquid_trial_timeout(struct work_struct *work)
++{
++	if (!trial_keep) {
++		pr_warn("LIQUID: trial timed out, returning to fastboot\n");
++		kernel_restart("bootloader");
++	}
++}
++static DECLARE_DELAYED_WORK(liquid_trial_watchdog, liquid_trial_timeout);
++
++static void liquid_trial_layout(struct parsed_partitions *state)
++{
++	const sector_t sectors_per_mib = 2048;
++	const sector_t start = 7208960 + 2048 * sectors_per_mib;
++	Sector sector;
++	__le32 *super;
++	bool valid;
++
++	if (strcmp(state->bdev->bd_disk->disk_name, "mmcblk0"))
++		return;
++
++	super = read_part_sector(state, 7208960 + 2, &sector);
++	valid = super && le32_to_cpu(super[1]) == 262144 &&
++		le32_to_cpu(super[6]) == 2 && !le32_to_cpu(super[84]) &&
++		(le32_to_cpu(super[14]) & 0xffff) == 0xef53;
++	if (super)
++		put_dev_sector(sector);
++	if (!valid || state->limit <= 15 ||
++	    strcmp(state->parts[12].info.volname, "system") ||
++	    strcmp(state->parts[13].info.volname, "userdata") ||
++	    strcmp(state->parts[15].info.volname, "cache") ||
++	    state->parts[12].from != 917504 || state->parts[12].size != 6291456 ||
++	    state->parts[13].from != 7208960 || state->parts[13].size != 53695437 ||
++	    state->parts[14].from != 60904397 || state->parts[15].from != 60969933) {
++		pr_err("LIQUID: unexpected partition layout, refusing trial\n");
++		state->parts[12].size = 0;
++		state->parts[13].size = 0;
++		state->parts[15].size = 0;
++	} else {
++		state->parts[12].from = start;
++		state->parts[13].from = start + 3072 * sectors_per_mib;
++		state->parts[13].size = 4096 * sectors_per_mib;
++		state->parts[15].from = start + 7168 * sectors_per_mib;
++		state->parts[15].size = 32 * sectors_per_mib;
++		pr_info("LIQUID: using trial system, userdata and cache\n");
++	}
++	schedule_delayed_work(&liquid_trial_watchdog, 240 * HZ);
++}
++
+@@ -669,4 +724,5 @@
+ 		state->parts[i + 1].has_info = true;
+ 	}
++	liquid_trial_layout(state);
+ 	kfree(ptes);
+ 	kfree(gpt);

@@ -38,6 +38,8 @@ SoC-specific documents
    marvell
    microchip
 
+   msm8974-liquid
+
    netwinder
    nwfpe/index
 

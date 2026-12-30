@@ -1,0 +1,3 @@
+add_lunch_combo lineage_msm8974-liquid-eng
+add_lunch_combo lineage_msm8974-liquid-userdebug
+add_lunch_combo lineage_msm8974-liquid-user

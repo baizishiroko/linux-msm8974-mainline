@@ -1,0 +1,12 @@
+# Keep the project patch sources despite the kernel-wide *.patch rule.
+!workspace/**/*.patch
+
+__pycache__/
+*.py[cod]
+*.img
+*.raw
+*.dtb
+*.so
+workspace/out/
+workspace/logs/
+workspace/vendor/

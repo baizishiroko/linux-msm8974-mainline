@@ -1,0 +1,19 @@
+# LMKD tuning for a 1.8 GiB device
+ro.config.low_ram=false
+ro.lmk.use_minfree_levels=true
+
+# Hardware
+ro.hardware=qcom
+ro.board.platform=msm8974
+ro.product.device=msm8974-liquid
+
+# Legacy graphics stack
+debug.sf.hw=1
+debug.sf.no_hw_vsync=0
+ro.sf.lcd_density=320
+ro.opengen.vendor=qcom
+
+# The non-Treble klte-derived vendor layer exposes API 30 compatibility data.
+ro.vndk.version=30
+ro.vndk.lite=true
+ro.treble.enabled=false

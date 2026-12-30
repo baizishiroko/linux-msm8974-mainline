@@ -1,0 +1,7 @@
+[
+  {
+    "repository": "android_kernel_samsung_msm8974",
+    "branch": "lineage-18.1",
+    "target_path": "kernel/msm8974"
+  }
+]

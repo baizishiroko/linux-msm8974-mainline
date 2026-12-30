@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "qcom-msm8974-liquid.dts"
+#include <dt-bindings/clock/qcom,gcc-msm8974.h>
+#include <dt-bindings/reset/qcom,gcc-msm8974.h>
+
+/ {
+	model = "Qualcomm MSM8974 LIQUID (experimental bring-up)";
+	compatible = "qcom,msm8974-liquid-bringup",
+		     "qcom,msm8974-liquid", "qcom,msm8974";
+	qcom,msm-id = <126 9 0x20000>;
+
+	/* Keep top RAM [0x7d000000, 0x80000000) out of Linux /memory so lqram logs survive warm reset. */
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x05d00000>, <0x0ff00000 0x6d100000>;
+	};
+
+	chosen {
+		linux,initrd-start = <0x02000000>;
+		linux,initrd-end = <0x02200000>;
+	};
+
+	firmware {
+		android {
+			compatible = "android,firmware";
+			fstab {
+				compatible = "android,fstab";
+				system {
+					compatible = "android,system";
+					dev = "/dev/block/platform/soc/f9824900.mmc/by-name/system";
+					type = "ext4";
+					mnt_flags = "ro,noload";
+					fsmgr_flags = "wait,first_stage_mount";
+				};
+				data {
+					compatible = "android,userdata";
+					dev = "/dev/block/platform/soc/f9824900.mmc/by-name/userdata";
+					type = "ext4";
+					mnt_flags = "nosuid,nodev,noatime,errors=continue";
+					fsmgr_flags = "wait,nofail";
+				};
+			};
+		};
+	};
+};
+
+&reserved_memory {
+	lqusb_trace@7e280000 {
+		reg = <0x7e280000 0x00001000>;
+		no-map;
+	};
+	lqram_log@7e100000 {
+		reg = <0x7e100000 0x00100000>;
+		no-map;
+	};
+	lqrescue_log@7e800000 {
+		reg = <0x7e800000 0x00200000>;
+		no-map;
+	};
+	lqr2_log@7e400000 {
+		reg = <0x7e400000 0x00400000>;
+		no-map;
+	};
+};
+
+&imem {
+	reboot-mode {
+		compatible = "syscon-reboot-mode";
+		offset = <0x65c>;
+		mode-normal = <0x12345678>;
+		mode-bootloader = <0x77665500>;
+		mode-recovery = <0x77665502>;
+	};
+};
+
+&tlmm {
+	sdc1_default: sdc1-default {
+		clk-pins {
+			pins = "sdc1_clk";
+			drive-strength = <16>;
+			bias-disable;
+		};
+		cmd-data-pins {
+			pins = "sdc1_cmd", "sdc1_data";
+			drive-strength = <10>;
+			bias-pull-up;
+		};
+	};
+	sdc1_sleep: sdc1-sleep {
+		clk-pins {
+			pins = "sdc1_clk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+		cmd-data-pins {
+			pins = "sdc1_cmd", "sdc1_data";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+};
+
+&sdhc_1 {
+	status = "okay";
+	vmmc-supply = <&pm8941_l20>;
+	vqmmc-supply = <&pm8941_s3>;
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&sdc1_default>;
+	pinctrl-1 = <&sdc1_sleep>;
+	bus-width = <8>;
+	non-removable;
+	max-frequency = <100000000>;
+};
+
+/* Unused BLSP2 BAM stalls during probe on this LIQUID firmware. */
+&blsp2_dma {
+	status = "disabled";
+};
+
+&rpm_requests {
+	regulators-0 {
+		status = "okay";
+		compatible = "qcom,rpm-pm8841-regulators";
+		/delete-property/ vdd-supply;
+		pm8841_s1: s1 {
+			regulator-min-microvolt = <675000>;
+			regulator-max-microvolt = <1050000>;
+		};
+		pm8841_s2: s2 {
+			regulator-min-microvolt = <800000>;
+			regulator-max-microvolt = <1050000>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+	};
+	regulators-1 {
+		status = "okay";
+		compatible = "qcom,rpm-pm8941-regulators";
+		/delete-property/ vdd_l1_l3-supply;
+		/delete-property/ vdd_l2_lvs1_2_3-supply;
+		/delete-property/ vdd_l4_l11-supply;
+		/delete-property/ vdd_l5_l7-supply;
+		/delete-property/ vdd_l6_l12_l14_l15-supply;
+		/delete-property/ vdd_l8_l16_l18_l19-supply;
+		/delete-property/ vdd_l9_l10_l17_l22-supply;
+		/delete-property/ vdd_l13_l20_l23_l24-supply;
+		/delete-property/ vdd_l21-supply;
+		pm8941_s3: s3 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+		pm8941_l20: l20 {
+			regulator-min-microvolt = <2950000>;
+			regulator-max-microvolt = <2950000>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+		pm8941_l6: l6 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+		pm8941_l24: l24 {
+			regulator-min-microvolt = <3075000>;
+			regulator-max-microvolt = <3075000>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+	};
+};
+
+&soc {
+	usb30_wrapper: usb30@f92f8800 {
+		compatible = "qcom,dwc3";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		reg = <0xf92f8800 0x8000>;
+		clocks = <&gcc GCC_USB30_MASTER_CLK>,
+			 <&gcc GCC_SYS_NOC_USB3_AXI_CLK>,
+			 <&gcc GCC_USB30_SLEEP_CLK>;
+		clock-names = "core", "bus_early", "sleep";
+		assigned-clocks = <&gcc GCC_USB30_MASTER_CLK>;
+		assigned-clock-rates = <125000000>;
+		resets = <&gcc GCC_USB_30_BCR>;
+		ranges;
+		status = "okay";
+
+		dwc3_0: usb@f9200000 {
+			compatible = "snps,dwc3";
+			reg = <0xf9200000 0x10000>;
+			interrupts = <GIC_SPI 131 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&gcc GCC_USB30_MOCK_UTMI_CLK>;
+			clock-names = "utmi";
+			dr_mode = "peripheral";
+			maximum-speed = "high-speed";
+			snps,hsphy_interface = "utmi";
+			snps,dis_u3_susphy_quirk;
+			snps,dis_u2_susphy_quirk;
+			snps,dis_enblslpm_quirk;
+			snps,dis-del-phy-power-chg-quirk;
+			snps,dis-tx-ipgap-linecheck-quirk;
+			snps,ref-clock-period-ns = <52>;
+		};
+	};
+};

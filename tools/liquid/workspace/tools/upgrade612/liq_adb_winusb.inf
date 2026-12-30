@@ -1,0 +1,34 @@
+[Version]
+Signature = "$Windows NT$"
+Class = USBDevice
+ClassGuid = {88BAE032-5A81-49F0-BC3D-A4FF138216D6}
+Provider = %ManufacturerName%
+DriverVer = 12/30/2026,1.0.0.0
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTamd64
+
+[Standard.NTamd64]
+%DeviceName% = USB_Install, USB\VID_18D1&PID_D002
+%DeviceName% = USB_Install, USB\VID_18D1&PID_4EE7
+%DeviceName% = USB_Install, USB\VID_18D1&PID_4EE2&MI_01
+%DeviceName% = USB_Install, USB\VID_18D1&PID_4EE2
+
+[USB_Install]
+Include = winusb.inf
+Needs = WINUSB.NT
+
+[USB_Install.HW]
+AddReg = Dev_AddReg
+
+[Dev_AddReg]
+HKR,,DeviceInterfaceGUIDs,0x10000,"{F72FE0D4-CBCB-407D-8814-9ED673D0DD6B}"
+HKR,,"DeviceInterfaceGUID",,"{F72FE0D4-CBCB-407D-8814-9ED673D0DD6B}"
+
+[USB_Install.Services]
+Include = winusb.inf
+Needs = WINUSB.NT.Services
+
+[Strings]
+ManufacturerName = "LIQUID DevTools"
+DeviceName = "LIQUID Android ADB Interface"

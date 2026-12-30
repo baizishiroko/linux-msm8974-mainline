@@ -570,6 +570,7 @@ config MMC_SDHCI_MSM
 	tristate "Qualcomm SDHCI Controller Support"
 	depends on ARCH_QCOM || COMPILE_TEST
 	depends on MMC_SDHCI_PLTFM
+	select PM_OPP
 	select MMC_SDHCI_IO_ACCESSORS
 	select MMC_CQHCI
 	select QCOM_INLINE_CRYPTO_ENGINE if MMC_CRYPTO

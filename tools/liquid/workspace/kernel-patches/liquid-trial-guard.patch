@@ -1,0 +1,94 @@
+--- a/block/blk-core.c
++++ b/block/blk-core.c
+@@ -1680,4 +1680,20 @@
+ 	blk_partition_remap(bio);
+ 
++	if (!strncmp(bio->bi_bdev->bd_disk->disk_name, "mmcblk", 6)) {
++		extern bool liquid_trial_ready;
++		const sector_t first = 7208960ULL + (2048 + 3072) * 2048ULL;
++		const sector_t limit = first + (4096 + 32) * 2048ULL;
++
++		if ((bio->bi_rw & (REQ_SANITIZE | REQ_DISCARD)) ||
++		    (bio_data_dir(bio) == WRITE && nr_sectors &&
++		     (!ACCESS_ONCE(liquid_trial_ready) ||
++		      strcmp(bio->bi_bdev->bd_disk->disk_name, "mmcblk0") ||
++		      bio->bi_sector < first || bio->bi_sector >= limit ||
++		      nr_sectors > limit - bio->bi_sector))) {
++			err = -EROFS;
++			goto end_io;
++		}
++	}
++
+ 	if (bio_integrity_enabled(bio) && bio_integrity_prep(bio))
+ 		goto end_io;
+--- a/drivers/mmc/card/block.c
++++ b/drivers/mmc/card/block.c
+@@ -1021,6 +1021,8 @@
+ 	struct mmc_blk_data *md = bdev->bd_disk->private_data;
+ 	struct mmc_card *card = md->queue.card;
+ 	int ret = -EINVAL;
++	if (!strncmp(bdev->bd_disk->disk_name, "mmcblk", 6))
++		return -EROFS;
+ #if defined(CONFIG_MMC_CPRM)
+ 	printk(KERN_DEBUG " %s ], %x ", __func__, cmd);
+ 
+--- a/arch/arm/mach-msm/restart.c
++++ b/arch/arm/mach-msm/restart.c
+@@ -298,4 +298,5 @@
+ #endif
+ 
++	cmd = "bootloader";
+ #ifdef CONFIG_MSM_DLOAD_MODE
+ 	/* LIQUID safety: always clear dload magic even on panic */
+--- a/block/partitions/efi.c
++++ b/block/partitions/efi.c
+@@ -106,4 +106,21 @@
+ #include <linux/workqueue.h>
+ 
++bool liquid_trial_ready;
++
++static bool liquid_ext4_matches(struct parsed_partitions *state, sector_t start,
++				u32 blocks)
++{
++	Sector sector;
++	__le32 *super = read_part_sector(state, start + 2, &sector);
++	bool valid = super && le32_to_cpu(super[1]) == blocks &&
++		le32_to_cpu(super[6]) == 2 && !le32_to_cpu(super[84]) &&
++		!(le32_to_cpu(super[24]) & 0x80) &&
++		(le32_to_cpu(super[14]) & 0xffff) == 0xef53;
++
++	if (super)
++		put_dev_sector(sector);
++	return valid;
++}
++
+ static bool trial_keep;
+ module_param(trial_keep, bool, 0600);
+@@ -127,6 +144,7 @@
+ 	if (strcmp(state->bdev->bd_disk->disk_name, "mmcblk0"))
+ 		return;
+ 
++	ACCESS_ONCE(liquid_trial_ready) = false;
+ 	super = read_part_sector(state, 7208960 + 2, &sector);
+ 	valid = super && le32_to_cpu(super[1]) == 262144 &&
+ 		le32_to_cpu(super[6]) == 2 && !le32_to_cpu(super[84]) &&
+@@ -134,6 +152,12 @@
+ 	if (super)
+ 		put_dev_sector(sector);
+ 	if (!valid || state->limit <= 15 ||
++	    !strstr(saved_command_line, "androidboot.liquid_trial=1") ||
++	    get_capacity(state->bdev->bd_disk) != 61071360 ||
++	    !liquid_ext4_matches(state, 7208960, 262144) ||
++	    !liquid_ext4_matches(state, start, 786432) ||
++	    !liquid_ext4_matches(state, start + 3072 * sectors_per_mib, 1048576) ||
++	    !liquid_ext4_matches(state, start + 7168 * sectors_per_mib, 8192) ||
+ 	    strcmp(state->parts[12].info.volname, "system") ||
+ 	    strcmp(state->parts[13].info.volname, "userdata") ||
+ 	    strcmp(state->parts[15].info.volname, "cache") ||
+@@ -152,4 +176,6 @@
+ 		state->parts[15].from = start + 7168 * sectors_per_mib;
+ 		state->parts[15].size = 32 * sectors_per_mib;
++		ACCESS_ONCE(liquid_trial_ready) = true;
++		pr_info("LIQUID: trial writes limited to data and cache; discard disabled\n");
+ 		pr_info("LIQUID: using trial system, userdata and cache\n");
+ 	}

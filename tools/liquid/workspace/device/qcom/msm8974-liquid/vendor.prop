@@ -1,0 +1,7 @@
+# WCNSS / WLAN
+wifi.interface=wlan0
+wifi.direct.interface=p2p0
+persist.wifi.firmware=major=1&minor=5&version=1
+
+# RIL
+persist.radio.multisim.config=single

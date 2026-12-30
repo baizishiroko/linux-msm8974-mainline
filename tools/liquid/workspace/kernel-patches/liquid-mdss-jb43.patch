@@ -1,0 +1,308 @@
+diff --git a/drivers/video/msm/mdss/mdss_mdp_jb.h b/drivers/video/msm/mdss/mdss_mdp_jb.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/video/msm/mdss/mdss_mdp_jb.h
+@@ -0,0 +1,45 @@
++#ifndef MDSS_MDP_JB_H
++#define MDSS_MDP_JB_H
++
++#include <linux/msm_mdp.h>
++
++struct mdp_buf_sync_jb {
++	u32 flags;
++	u32 acq_fen_fd_cnt;
++	int __user *acq_fen_fd;
++	int __user *rel_fen_fd;
++};
++
++struct mdp_overlay_pp_jb {
++	u32 config_ops;
++	struct mdp_csc_cfg csc_cfg;
++	struct mdp_qseed_cfg qseed_cfg[2];
++	struct mdp_pa_cfg pa_cfg;
++	struct mdp_igc_lut_data igc_cfg;
++	struct mdp_sharp_cfg sharp_cfg;
++	struct mdp_histogram_cfg hist_cfg;
++	struct mdp_hist_lut_data hist_lut_cfg;
++};
++
++struct mdp_overlay_jb {
++	struct msmfb_img src;
++	struct mdp_rect src_rect;
++	struct mdp_rect dst_rect;
++	u32 z_order;
++	u32 is_fg;
++	u32 alpha;
++	u32 blend_op;
++	u32 transp_mask;
++	u32 flags;
++	u32 id;
++	u32 user_data[7];
++	u8 horz_deci;
++	u8 vert_deci;
++	struct mdp_overlay_pp_jb overlay_pp_cfg;
++};
++
++#define MSMFB_BUFFER_SYNC_JB _IOW(MSMFB_IOCTL_MAGIC, 162, struct mdp_buf_sync_jb)
++#define MSMFB_OVERLAY_SET_JB _IOWR(MSMFB_IOCTL_MAGIC, 135, struct mdp_overlay_jb)
++#define MSMFB_OVERLAY_GET_JB _IOR(MSMFB_IOCTL_MAGIC, 140, struct mdp_overlay_jb)
++
++#endif
+diff --git a/drivers/video/msm/mdss/mdss_fb.c b/drivers/video/msm/mdss/mdss_fb.c
+--- a/drivers/video/msm/mdss/mdss_fb.c
++++ b/drivers/video/msm/mdss/mdss_fb.c
+@@ -52,7 +52,8 @@
+ #include <mach/iommu_domains.h>
+ #include <mach/msm_memtypes.h>
+ 
+-#include "mdss_fb.h"
++#include "mdss_fb.h"
++#include "mdss_mdp_jb.h"
+ #include "mdss_mdp.h"
+ #include "mdss_mdp_splash_logo.h"
+ #include "mdss_debug.h"
+@@ -66,7 +67,9 @@
+ 
+ #define MAX_FBI_LIST 32
+ static struct fb_info *fbi_list[MAX_FBI_LIST];
+-static int fbi_list_index;
++static int fbi_list_index;
++static bool jb43;
++module_param(jb43, bool, 0444);
+ 
+ static u32 mdss_fb_pseudo_palette[16] = {
+ 	0x00000000, 0xffffffff, 0xffffffff, 0xffffffff,
+@@ -184,7 +187,13 @@
+ 		return ret;
+ 	}
+ 
+-	if (notify > NOTIFY_UPDATE_POWER_OFF)
++	if (jb43) {
++		if (notify > 1)
++			return -EINVAL;
++		notify = notify ? NOTIFY_UPDATE_STOP : NOTIFY_UPDATE_START;
++	}
++
++	if (notify > NOTIFY_UPDATE_POWER_OFF)
+ 		return -EINVAL;
+ 
+ 	if (notify == NOTIFY_UPDATE_INIT) {
+@@ -251,10 +260,12 @@
+ 		}
+ 	}
+ 
+-	if (ret == 0)
+-		ret = -ETIMEDOUT;
+-	else if (ret > 0)
+-		ret = copy_to_user(argp, &to_user, sizeof(unsigned long));
++	if (jb43 && to_user == NOTIFY_TYPE_BL_UPDATE)
++		to_user = NOTIFY_TYPE_UPDATE;
++	if (ret == 0)
++		ret = -ETIMEDOUT;
++	else if (ret > 0)
++		ret = copy_to_user(argp, &to_user, sizeof(unsigned long));
+ 	return ret;
+ }
+ 
+@@ -1949,7 +1960,7 @@
+ 	mfd->no_update.timer.data = (unsigned long)mfd;
+ 	mfd->update.ref_count = 0;
+ 	mfd->no_update.ref_count = 0;
+-	mfd->update.init_done = false;
++	mfd->update.init_done = jb43;
+ 	init_completion(&mfd->update.comp);
+ 	init_completion(&mfd->no_update.comp);
+ 	init_completion(&mfd->power_off_comp);
+@@ -3089,7 +3100,25 @@
+ 	return mdss_fb_pan_display_ex(info, &disp_commit);
+ }
+ 
+-static int __ioctl_wait_idle(struct msm_fb_data_type *mfd, u32 cmd)
++static int mdss_fb_copy_sync_jb(struct mdp_buf_sync *sync, void __user *argp)
++{
++	struct mdp_buf_sync_jb legacy;
++
++	BUILD_BUG_ON(MSMFB_BUFFER_SYNC_JB != 0x40106da2);
++	if (copy_from_user(&legacy, argp, sizeof(legacy)))
++		return -EFAULT;
++	if (legacy.flags & ~MDP_BUF_SYNC_FLAG_WAIT)
++		return -EINVAL;
++
++	memset(sync, 0, sizeof(*sync));
++	sync->flags = legacy.flags;
++	sync->acq_fen_fd_cnt = legacy.acq_fen_fd_cnt;
++	sync->acq_fen_fd = legacy.acq_fen_fd;
++	sync->rel_fen_fd = legacy.rel_fen_fd;
++	return 0;
++}
++
++static int __ioctl_wait_idle(struct msm_fb_data_type *mfd, u32 cmd)
+ {
+ 	int ret = 0;
+ 
+@@ -3096,6 +3125,8 @@
+ 	if (mfd->wait_for_kickoff &&
+ 		((cmd == MSMFB_OVERLAY_PREPARE) ||
+-		(cmd == MSMFB_BUFFER_SYNC) ||
++		(cmd == MSMFB_BUFFER_SYNC_JB) ||
++		(cmd == MSMFB_OVERLAY_SET_JB) ||
++		(cmd == MSMFB_BUFFER_SYNC) ||
+ 		(cmd == MSMFB_OVERLAY_SET))) {
+ 		ret = mdss_fb_wait_for_kickoff(mfd);
+ 	} else if ((cmd != MSMFB_VSYNC_CTRL) &&
+@@ -3130,10 +3161,14 @@
+ 	if (!mfd)
+ 		return -EINVAL;
+ 
+-	if (mfd->shutdown_pending)
+-		return -EPERM;
+-
+-	ATRACE_BEGIN(__func__);
++	if (mfd->shutdown_pending)
++		return -EPERM;
++
++	if (!jb43 && (cmd == MSMFB_BUFFER_SYNC_JB ||
++		      cmd == MSMFB_OVERLAY_SET_JB || cmd == MSMFB_OVERLAY_GET_JB))
++		return -ENOSYS;
++
++	ATRACE_BEGIN(__func__);
+ 	atomic_inc(&mfd->ioctl_ref_cnt);
+ 
+ 	mdss_fb_power_setting_idle(mfd);
+@@ -3160,8 +3195,12 @@
+ 			goto exit;
+ 		break;
+ 
+-	case MSMFB_BUFFER_SYNC:
+-		ret = copy_from_user(&buf_sync, argp, sizeof(buf_sync));
++	case MSMFB_BUFFER_SYNC_JB:
++	case MSMFB_BUFFER_SYNC:
++		if (cmd == MSMFB_BUFFER_SYNC_JB)
++			ret = mdss_fb_copy_sync_jb(&buf_sync, argp);
++		else
++			ret = copy_from_user(&buf_sync, argp, sizeof(buf_sync));
+ 		if (ret)
+ 			goto exit;
+ 
+@@ -3177,8 +3216,8 @@
+ 
+ 		ret = mdss_fb_handle_buf_sync_ioctl(sync_pt_data, &buf_sync);
+ 
+-		if (!ret)
+-			ret = copy_to_user(argp, &buf_sync, sizeof(buf_sync));
++		if (!ret && cmd == MSMFB_BUFFER_SYNC)
++			ret = copy_to_user(argp, &buf_sync, sizeof(buf_sync));
+ 		break;
+ 
+ 	case MSMFB_NOTIFY_UPDATE:
+diff --git a/drivers/video/msm/mdss/mdss_mdp_overlay.c b/drivers/video/msm/mdss/mdss_mdp_overlay.c
+--- a/drivers/video/msm/mdss/mdss_mdp_overlay.c
++++ b/drivers/video/msm/mdss/mdss_mdp_overlay.c
+@@ -31,7 +31,8 @@
+ #include <mach/scm.h>
+ #include "mdss.h"
+ #include "mdss_debug.h"
+-#include "mdss_fb.h"
++#include "mdss_fb.h"
++#include "mdss_mdp_jb.h"
+ #include "mdss_mdp.h"
+ #include "mdss_mdp_rotator.h"
+ 
+@@ -2825,7 +2826,83 @@
+ 	return ret;
+ }
+ 
+-static int mdss_mdp_overlay_ioctl_handler(struct msm_fb_data_type *mfd,
++static void mdss_mdp_overlay_from_jb(struct mdp_overlay *req,
++				     const struct mdp_overlay_jb *legacy)
++{
++	const struct mdp_overlay_pp_jb *src = &legacy->overlay_pp_cfg;
++	struct mdp_overlay_pp_params *dst = &req->overlay_pp_cfg;
++
++	BUILD_BUG_ON(offsetof(struct mdp_overlay_jb, id) != 68);
++	BUILD_BUG_ON(offsetof(struct mdp_overlay, pipe_type) != 68);
++	BUILD_BUG_ON(offsetof(struct mdp_overlay_jb, overlay_pp_cfg) != 104);
++	memcpy(req, legacy, offsetof(struct mdp_overlay_jb, id));
++	req->pipe_type = PIPE_TYPE_AUTO;
++	req->id = legacy->id;
++	memcpy(req->user_data, legacy->user_data, sizeof(req->user_data));
++	req->horz_deci = legacy->horz_deci;
++	req->vert_deci = legacy->vert_deci;
++	dst->config_ops = src->config_ops;
++	dst->csc_cfg = src->csc_cfg;
++	memcpy(dst->qseed_cfg, src->qseed_cfg, sizeof(dst->qseed_cfg));
++	dst->pa_cfg = src->pa_cfg;
++	dst->igc_cfg = src->igc_cfg;
++	dst->sharp_cfg = src->sharp_cfg;
++	dst->hist_cfg = src->hist_cfg;
++	dst->hist_lut_cfg = src->hist_lut_cfg;
++}
++
++static void mdss_mdp_overlay_to_jb(struct mdp_overlay_jb *legacy,
++				   const struct mdp_overlay *req)
++{
++	const struct mdp_overlay_pp_params *src = &req->overlay_pp_cfg;
++	struct mdp_overlay_pp_jb *dst = &legacy->overlay_pp_cfg;
++
++	memcpy(legacy, req, offsetof(struct mdp_overlay_jb, id));
++	legacy->id = req->id;
++	memcpy(legacy->user_data, req->user_data, sizeof(req->user_data));
++	legacy->horz_deci = req->horz_deci;
++	legacy->vert_deci = req->vert_deci;
++	dst->config_ops = src->config_ops & ~MDP_OVERLAY_PP_PA_V2_CFG;
++	dst->csc_cfg = src->csc_cfg;
++	memcpy(dst->qseed_cfg, src->qseed_cfg, sizeof(dst->qseed_cfg));
++	dst->pa_cfg = src->pa_cfg;
++	dst->igc_cfg = src->igc_cfg;
++	dst->sharp_cfg = src->sharp_cfg;
++	dst->hist_cfg = src->hist_cfg;
++	dst->hist_lut_cfg = src->hist_lut_cfg;
++}
++
++static int mdss_mdp_overlay_jb(struct msm_fb_data_type *mfd, u32 cmd,
++			       void __user *argp)
++{
++	struct mdp_overlay_jb legacy;
++	struct mdp_overlay *req;
++	int ret;
++
++	BUILD_BUG_ON(MSMFB_OVERLAY_SET_JB != 0xc1546d87);
++	if (copy_from_user(&legacy, argp, sizeof(legacy)))
++		return -EFAULT;
++
++	req = kzalloc(sizeof(*req), GFP_KERNEL);
++	if (!req)
++		return -ENOMEM;
++	if (cmd == MSMFB_OVERLAY_SET_JB) {
++		mdss_mdp_overlay_from_jb(req, &legacy);
++		ret = mdss_mdp_overlay_set(mfd, req);
++	} else {
++		req->id = legacy.id;
++		ret = mdss_mdp_overlay_get(mfd, req);
++	}
++	if (!ret) {
++		mdss_mdp_overlay_to_jb(&legacy, req);
++		if (copy_to_user(argp, &legacy, sizeof(legacy)))
++			ret = -EFAULT;
++	}
++	kfree(req);
++	return ret;
++}
++
++static int mdss_mdp_overlay_ioctl_handler(struct msm_fb_data_type *mfd,
+ 					  u32 cmd, void __user *argp)
+ {
+ 	struct mdss_overlay_private *mdp5_data = mfd_to_mdp5_data(mfd);
+@@ -2848,7 +2925,11 @@
+ 		ret = mdss_mdp_histo_ioctl(mfd, cmd, argp);
+ 		break;
+ 
+-	case MSMFB_OVERLAY_GET:
++	case MSMFB_OVERLAY_GET_JB:
++	case MSMFB_OVERLAY_SET_JB:
++		return mdss_mdp_overlay_jb(mfd, cmd, argp);
++
++	case MSMFB_OVERLAY_GET:
+ 		ID_PRINTK(ID_HDMI, "%s() MSMFB_OVERLAY_GET\n", __func__);
+ 		req = kmalloc(sizeof(struct mdp_overlay), GFP_KERNEL);
+ 		if (!req)

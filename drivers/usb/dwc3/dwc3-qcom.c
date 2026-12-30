@@ -22,6 +22,7 @@
 #include <linux/iopoll.h>
 #include <linux/usb/hcd.h>
 #include <linux/usb.h>
+#include <linux/soc/qcom/msm8974-liquid.h>
 #include "core.h"
 
 /* USB QSCRATCH Hardware registers */
@@ -792,6 +793,9 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 				"qcom,select-utmi-as-pipe-clk");
 	if (ignore_pipe_clk)
 		dwc3_qcom_select_utmi_clk(qcom);
+
+	if (of_machine_is_compatible("qcom,msm8974-liquid-bringup"))
+		liquid_msm8974_usb_phy_init();
 
 	ret = dwc3_qcom_of_register_core(pdev);
 	if (ret) {

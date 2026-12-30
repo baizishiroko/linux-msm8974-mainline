@@ -1,0 +1,2 @@
+# Patch context lines must retain their original whitespace.
+workspace/**/*.patch -whitespace

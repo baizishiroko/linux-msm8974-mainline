@@ -1,0 +1,35 @@
+diff --git a/drivers/video/msm/mdss/mdss_edp.c b/drivers/video/msm/mdss/mdss_edp.c
+--- a/drivers/video/msm/mdss/mdss_edp.c
++++ b/drivers/video/msm/mdss/mdss_edp.c
+@@ -485,10 +485,11 @@
+ static void mdss_edp_edid2pinfo(struct mdss_edp_drv_pdata *edp_drv)
+ {
+ 	struct display_timing_desc *dp;
+-	struct mdss_panel_info *pinfo;
+-
+-	dp = &edp_drv->edid.timing[0];
+-	pinfo = &edp_drv->panel_data.panel_info;
++	struct mdss_panel_info *pinfo;
++	u32 pixels, fps;
++
++	dp = &edp_drv->edid.timing[0];
++	pinfo = &edp_drv->panel_data.panel_info;
+ 
+ 	pinfo->clk_rate = dp->pclk;
+ 	pr_debug("%s: pclk=%d\n", __func__, pinfo->clk_rate);
+@@ -516,8 +517,13 @@
+ 		pinfo->lcdc.v_back_porch, pinfo->lcdc.v_front_porch,
+ 		pinfo->lcdc.v_pulse_width);
+ 
+-	pinfo->type = EDP_PANEL;
+-	pinfo->pdest = DISPLAY_1;
++	pixels = (u32)mdss_panel_get_htotal(pinfo) * mdss_panel_get_vtotal(pinfo);
++	fps = pixels ? DIV_ROUND_CLOSEST(pinfo->clk_rate, pixels) : 0;
++	pinfo->edp.frame_rate = fps && fps <= 255 ? fps : DEFAULT_FRAME_RATE;
++	pr_info("%s: refresh=%u Hz\n", __func__, pinfo->edp.frame_rate);
++
++	pinfo->type = EDP_PANEL;
++	pinfo->pdest = DISPLAY_1;
+ 	pinfo->wait_cycle = 0;
+ 	if (edp_drv->edid.color_depth == 0)
+ 		edp_drv->edid.color_depth = 6;

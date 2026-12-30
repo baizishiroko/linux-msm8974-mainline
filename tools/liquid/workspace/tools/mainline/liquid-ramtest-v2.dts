@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "qcom-msm8974-liquid.dts"
+
+/ {
+	model = "Qualcomm MSM8974 LIQUID (6.12 diagnostic v2)";
+	qcom,msm-id = <126 9 0x20000>;
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x05d00000>, <0x0ff00000 0x6e000000>;
+	};
+
+	chosen {
+		/* Overridden by CONFIG_CMDLINE when CONFIG_CMDLINE_FORCE=y. */
+		bootargs = "console=ttyGS0 console=lqram maxcpus=1 cpuidle.off=1 clk_ignore_unused regulator_ignore_unused reboot=w panic=5 NODLOAD=1 loglevel=8 ignore_loglevel";
+	};
+
+	usb_5vs_in: regulator-usb-5vs-in {
+		compatible = "regulator-fixed";
+		regulator-name = "usb_5vs_in";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+};
+
+&reserved_memory {
+	/* Same region reserved by the physically tested downstream kernel. */
+	liquid-console@7fa00000 {
+		reg = <0x7fa00000 0x100000>;
+		no-map;
+	};
+};
+
+&imem {
+	reboot-mode {
+		compatible = "syscon-reboot-mode";
+		offset = <0x65c>;
+		mode-normal = <0x77665501>;
+		mode-bootloader = <0x77665500>;
+		mode-recovery = <0x77665502>;
+	};
+};
+
+&blsp1_uart2 {
+	status = "okay";
+};
+
+&usb {
+	status = "okay";
+	dr_mode = "peripheral";
+	phys = <&usb_hs1_phy>;
+	phy-select = <&tcsr 0xb000 0>;
+	hnp-disable;
+	srp-disable;
+	adp-disable;
+};
+
+&usb_hs1_phy {
+	status = "okay";
+	v1p8-supply = <&usb_spmi_l6>;
+	v3p3-supply = <&usb_spmi_l24>;
+	qcom,init-seq = /bits/ 8 <0x1 0x63>;
+};
+
+/*
+ * SPMI regulators on PM8941 USID 1 (0x5700 = l24, 0x4500 = l6).
+ * Wire input supplies to always-on 5V rail via dummy so parent constraints
+ * do not block, and override l6 / l24 with explicit labels.
+ */
+&{/soc/spmi@fc4cf000/pm8941@1/regulators} {
+	vdd_l1_l3-supply = <&usb_5vs_in>;
+	vdd_l2_lvs_1_2_3-supply = <&usb_5vs_in>;
+	vdd_l4_l11-supply = <&usb_5vs_in>;
+	vdd_l5_l7-supply = <&usb_5vs_in>;
+	vdd_l6_l12_l14_l15-supply = <&usb_5vs_in>;
+	vdd_l13_l20_l23_l24-supply = <&usb_5vs_in>;
+	usb_spmi_l6: l6 { regulator-min-microvolt = <1800000>; regulator-max-microvolt = <1800000>; regulator-boot-on; };
+	usb_spmi_l24: l24 { regulator-min-microvolt = <3075000>; regulator-max-microvolt = <3075000>; regulator-boot-on; };
+};
