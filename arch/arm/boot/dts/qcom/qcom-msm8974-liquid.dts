@@ -32,7 +32,7 @@
 
 	vreg_vph_pwr: vreg-vph-pwr {
 		compatible = "regulator-fixed";
-		status = "disabled";
+		status = "okay";
 		regulator-name = "vph-pwr";
 
 		regulator-min-microvolt = <3600000>;

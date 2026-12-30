@@ -48,6 +48,7 @@ static void __iomem *gcc_va;
 static void __iomem *qs_va;
 static void __iomem *tr_va;
 static void __iomem *core_va;
+static bool usb_ready;
 static int tr_idx;
 
 static void tr(u32 step, u32 val)
@@ -217,26 +218,6 @@ static void qscratch_init_exact(void)
 	tr(0x208, readl(qs_va + QSCRATCH_CGCTL));
 }
 
-static void qcom_select_utmi_clk_seq(void)
-{
-	/* Official dwc3_qcom_select_utmi_clk() using read-modify-write set/clr:
-	 * never clear PIPE_UTMI_CLK_SEL (bit0) so DWC3 stays on the running UTMI clock.
-	 * Ensure bit2 (XHCI_REV) is set first so final value is 0x4 | 0x1 | 0x8 = 0xd.
-	 */
-	writel(readl(qs_va + QSCRATCH_GENERAL_CFG) | BIT(2), qs_va + QSCRATCH_GENERAL_CFG);
-	wmb();
-	writel(readl(qs_va + QSCRATCH_GENERAL_CFG) | BIT(8), qs_va + QSCRATCH_GENERAL_CFG);
-	wmb();
-	usleep_range(200, 300);
-	writel(readl(qs_va + QSCRATCH_GENERAL_CFG) | BIT(0) | BIT(3),
-	       qs_va + QSCRATCH_GENERAL_CFG);
-	wmb();
-	usleep_range(200, 300);
-	writel(readl(qs_va + QSCRATCH_GENERAL_CFG) & ~BIT(8),
-	       qs_va + QSCRATCH_GENERAL_CFG);
-	wmb();
-	usleep_range(200, 300);
-}
 
 static int __init lq_usb_early_clks(void)
 {
@@ -312,6 +293,7 @@ static int ssphy_post_reset(void)
 
 void liquid_msm8974_usb_phy_init(void)
 {
+	void __iomem *tcsr;
 	int ret;
 
 	if (!of_machine_is_compatible("qcom,msm8974-liquid-bringup"))
@@ -320,7 +302,11 @@ void liquid_msm8974_usb_phy_init(void)
 	tr(0x400, jiffies);
 	pr_emerg("LQUSBv5: post-reset PHY initialization before DWC3 core probe\n");
 
-	/* The QCOM parent has enabled clocks and released reset. */
+	tcsr = ioremap(0xfd4ab000, sizeof(u32));
+	if (tcsr) {
+		writel(readl(tcsr) | BIT(0), tcsr);
+		iounmap(tcsr);
+	}
 	tr(0x401, 1);
 
 	if (!core_va)
@@ -342,7 +328,11 @@ void liquid_msm8974_usb_phy_init(void)
 	ret = ssphy_post_reset();
 	pr_emerg("LQUSBv5: full PHY reset and measured LIQUID CR setup rc=%d\n", ret);
 	tr(0x402, 1);
-	qcom_select_utmi_clk_seq();
+	/* Stock 3.4 keeps GENERAL_CFG = 0x4 (XHCI_REV=1, PIPE_UTMI_CLK_SEL=0).
+	 * With RPM diff_clk enabled (REF_USE_PAD), PIPE clock comes from SSPHY.
+	 */
+	writel(0x4, qs_va + QSCRATCH_GENERAL_CFG);
+	wmb();
 	tr(0x20d, readl(qs_va + QSCRATCH_GENERAL_CFG));
 	pr_emerg("LQUSBv5: QSCRATCH init complete HS=0x%x SS=0x%x GEN=0x%x\n",
 		 readl(qs_va + QSCRATCH_HS_PHY_CTRL),
@@ -354,11 +344,7 @@ void liquid_msm8974_usb_log_status(void)
 {
 	u32 dsts, dctl, dcfg, gctl;
 
-	if (!qs_va)
-		qs_va = ioremap(QSCRATCH_BASE, 0x1000);
-	if (!core_va)
-		core_va = ioremap(0xf920c100, 0x1000);
-	if (!qs_va || !core_va)
+	if (!smp_load_acquire(&usb_ready))
 		return;
 	dsts = readl(core_va + 0x60c);
 	dctl = readl(core_va + 0x604);
@@ -375,113 +361,32 @@ void liquid_msm8974_usb_log_status(void)
 		 readl(core_va + 0xb04), readl(core_va + 0xb10), readl(core_va + 0x4c),
 		 readl(core_va + 0x100));
 	if (gcc_va)
-		pr_emerg("LQUSBSTATE: GCC M_CMD=%08x U_CMD=%08x U_CFG=%08x M_CBCR=%08x U_CBCR=%08x S_CBCR=%08x\n",
-			 readl(gcc_va + USB30_M_CMD_RCGR), readl(gcc_va + USB30_U_CMD_RCGR),
+		pr_emerg("LQUSBSTATE: GCC M_CMD=%08x M_CFG=%08x U_CMD=%08x U_CFG=%08x M_CBCR=%08x U_CBCR=%08x S_CBCR=%08x\n",
+			 readl(gcc_va + USB30_M_CMD_RCGR), readl(gcc_va + USB30_M_CFG_RCGR),
+			 readl(gcc_va + USB30_U_CMD_RCGR),
 			 readl(gcc_va + USB30_U_CFG_RCGR), readl(gcc_va + USB30_MASTER_CBCR),
 			 readl(gcc_va + USB30_MOCK_UTMI_CBCR), readl(gcc_va + USB30_SLEEP_CBCR));
 }
 
-static bool usb_link_alive(void)
-{
-	u32 dsts;
 
-	if (!core_va)
-		return false;
-	dsts = readl(core_va + 0x60c);
-	/* USBLNKST (bits 21:18) == 0 (U0) and SOFFN (bits 16:3) nonzero means SOF flowing */
-	return ((dsts >> 18) & 0xf) == 0 && (dsts & 0x1fff8) != 0;
-}
-
-/* Align core + QSCRATCH with working stock HS baseline while keeping UTMI pipe clock. */
 void liquid_msm8974_usb_post_gadget(void)
 {
-	static void __iomem *tcsr_va;
-	u32 v;
-
-	if (!of_machine_is_compatible("qcom,msm8974-liquid-bringup"))
-		return;
-	if (!qs_va)
-		qs_va = ioremap(QSCRATCH_BASE, 0x1000);
-	if (!core_va)
-		core_va = ioremap(0xf920c100, 0x1000);
 	if (!qs_va || !core_va)
 		return;
 
-	if (!tcsr_va)
-		tcsr_va = ioremap(0xfd4ab000, 0x1000);
-	if (tcsr_va) {
-		u32 tcsr_old = readl(tcsr_va);
-
-		writel(tcsr_old | BIT(0), tcsr_va);
-		wmb();
-		pr_emerg("LQUSBPOST: TCSR old=%08x new=%08x\n", tcsr_old, readl(tcsr_va));
-	}
-
-	/* Align QSCRATCH to stock working values, then apply select_utmi_clk -> GEN=0xd. */
-	writel(0x05220bb2, qs_va + QSCRATCH_HS_PHY_CTRL);
-	wmb();
-	qcom_select_utmi_clk_seq();
-
-	/* GCTL: U2RSTECN (bit16) | U2EXIT_LFPS (bit2), clear SOFITPSYNC (bit10), RAMCLKSEL=BUS */
-	v = readl(core_va + 0x10);
-	v &= ~(BIT(10) | BIT(6) | BIT(7));
-	v |= BIT(16) | BIT(2);
-	writel(v, core_va + 0x10);
-
-	/* U2: SUSPHY (bit6) | ENBLSLPM (bit8) -> 0x2540 */
-	v = readl(core_va + 0x100);
-	v |= BIT(6) | BIT(8);
-	writel(v, core_va + 0x100);
-
-	/* U3: SUSPHY (bit17) | DEPOCHANGE (bit18), clear ELASTIC_BUF_MODE (bit0) */
-	v = readl(core_va + 0x1c0);
-	v &= ~BIT(0);
-	v |= BIT(17) | BIT(18);
-	writel(v, core_va + 0x1c0);
-	wmb();
-
-	/* Leave DEVTEN controlled by 6.12 dwc3_gadget_enable_irq() (read-only below). */
-	pr_emerg("LQUSBPOST: GCTL=%08x U2=%08x U3=%08x HS=%08x GEN=%08x DEVTEN=%08x\n",
-		 readl(core_va + 0x10), readl(core_va + 0x100),
-		 readl(core_va + 0x1c0), readl(qs_va + QSCRATCH_HS_PHY_CTRL),
-		 readl(qs_va + QSCRATCH_GENERAL_CFG), readl(core_va + 0x608));
+	smp_store_release(&usb_ready, true);
+	pr_emerg("LQUSBPOST: GEN=%08x HS=%08x SS=%08x GCTL=%08x U2=%08x U3=%08x\n",
+		 readl(qs_va + QSCRATCH_GENERAL_CFG), readl(qs_va + QSCRATCH_HS_PHY_CTRL),
+		 readl(qs_va + QSCRATCH_SS_PHY_CTRL),
+		 readl(core_va + 0x10), readl(core_va + 0x100), readl(core_va + 0x1c0));
 }
 
-/* Periodic check from rescue kthread: if link is not U0 yet, toggle RUN_STOP to
- * force DWC3 to re-initiate session/chirp now that PHY and mock_utmi clock are stable.
+/* Read-only link monitoring from rescue kthread: never toggle RUN_STOP or
+ * rewrite clock muxes while gadget/configfs owns the controller.
  */
 void liquid_msm8974_usb_link_check(unsigned int attempt)
 {
-	u32 dctl;
-
-	if (!of_machine_is_compatible("qcom,msm8974-liquid-bringup") || !core_va || !qs_va)
+	if (!of_machine_is_compatible("qcom,msm8974-liquid-bringup") || !core_va)
 		return;
-	if (usb_link_alive()) {
-		pr_emerg("LQUSBRETRY: attempt %u skipped, link already U0 DSTS=%08x\n",
-			 attempt, readl(core_va + 0x60c));
-		return;
-	}
-
-	if (attempt == 2)
-		/* Keep bit0=1 (UTMI clk), clear bit3 (PHYSTATUS_SW): 0x5 */
-		writel((readl(qs_va + QSCRATCH_GENERAL_CFG) | BIT(0)) & ~BIT(3),
-		       qs_va + QSCRATCH_GENERAL_CFG);
-	else if (attempt == 3)
-		/* Keep bit0=1 (UTMI clk), clear bit2 (XHCI_REV) & bit3: 0x1. Never clear bit0! */
-		writel((readl(qs_va + QSCRATCH_GENERAL_CFG) | BIT(0)) & ~BIT(2) & ~BIT(3) & ~BIT(8),
-		       qs_va + QSCRATCH_GENERAL_CFG);
-	else
-		qcom_select_utmi_clk_seq(); /* 0xd */
-
-	dctl = readl(core_va + 0x604);
-	writel(dctl & ~BIT(31), core_va + 0x604);
-	wmb();
-	msleep(50);
-	dctl = readl(core_va + 0x604);
-	writel((dctl & ~0x00fe0000) | BIT(31), core_va + 0x604); /* TRGTULST=0, RUN_STOP=1 */
-	wmb();
-	msleep(100);
-	pr_emerg("LQUSBRETRY: attempt %u toggled RUN_STOP GEN=%08x DCTL=%08x DSTS=%08x\n",
-		 attempt, readl(qs_va + QSCRATCH_GENERAL_CFG),
-		 readl(core_va + 0x604), readl(core_va + 0x60c));
+	liquid_msm8974_usb_log_status();
 }

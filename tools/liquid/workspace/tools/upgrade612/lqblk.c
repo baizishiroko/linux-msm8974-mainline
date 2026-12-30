@@ -14,6 +14,7 @@
 #include <sys/reboot.h>
 #include <sys/syscall.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
 
 static void dump_file(const char *p)
 {
@@ -25,6 +26,133 @@ static void dump_file(const char *p)
     if (r < 0) { printf("%s: READ ERR %s\n", p, strerror(errno)); return; }
     buf[r] = 0;
     printf("--- %s (%zd bytes) ---\n%s\n", p, r, buf);
+}
+
+static int write_result(const char *msg)
+{
+    int fd = open("/dev/lq_patch_result.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        fchmod(fd, 0644);
+        write(fd, msg, strlen(msg));
+        fsync(fd);
+        close(fd);
+    }
+    sync();
+    return 0;
+}
+
+static int replace_existing(const char *dst, const char *src)
+{
+    char buf[65536];
+    struct stat st;
+    int sfd, tfd;
+    ssize_t n;
+    size_t total = 0;
+
+    sfd = open(src, O_RDONLY | O_NOFOLLOW);
+    tfd = open(dst, O_WRONLY | O_NOFOLLOW);
+    if (sfd < 0 || tfd < 0) {
+        if (sfd >= 0) close(sfd);
+        if (tfd >= 0) close(tfd);
+        return -1;
+    }
+    if (fstat(tfd, &st) || !S_ISREG(st.st_mode) || ftruncate(tfd, 0)) {
+        close(sfd);
+        close(tfd);
+        return -2;
+    }
+    while ((n = read(sfd, buf, sizeof(buf))) > 0) {
+        ssize_t off = 0;
+        while (off < n) {
+            ssize_t w = write(tfd, buf + off, n - off);
+            if (w <= 0) { close(sfd); close(tfd); return -3; }
+            off += w;
+        }
+        total += (size_t)n;
+    }
+    close(sfd);
+    if (n < 0 || fsync(tfd)) { close(tfd); return -4; }
+    close(tfd);
+    printf("patched %s (%zu bytes)\n", dst, total);
+    return 0;
+}
+
+static void apply_p12_patch(void)
+{
+    char line[1024], report[8192];
+    size_t roff = 0;
+    int fd = open("/dev/lq_patch.list", O_RDONLY);
+    if (fd < 0)
+        return;
+    if (mkdir("/dev/lqsystem", 0755) && errno != EEXIST) {
+        close(fd);
+        write_result("P12_PATCH_FAIL mkdir\n");
+        return;
+    }
+    if (mount("/dev/block/mmcblk0p12", "/dev/lqsystem", "ext4", MS_NOSUID, "noload")) {
+        close(fd);
+        write_result("P12_PATCH_FAIL mount\n");
+        return;
+    }
+    int ok = 0, fail = 0;
+    ssize_t r;
+    size_t pos = 0;
+    char raw[32768];
+    while ((r = read(fd, raw + pos, sizeof(raw) - 1 - pos)) > 0) {
+        pos += (size_t)r;
+        raw[pos] = 0;
+        char *p = raw;
+        while (1) {
+            char *nl = strchr(p, '\n');
+            if (!nl) break;
+            size_t ll = (size_t)(nl - p);
+            if (ll >= sizeof(line)) ll = sizeof(line) - 1;
+            memcpy(line, p, ll);
+            line[ll] = 0;
+            p = nl + 1;
+            char rel[512], stg[512];
+            if (sscanf(line, "%511s %511s", rel, stg) != 2) continue;
+            if (rel[0] == '/' || strstr(rel, "..")) continue;
+            if (strncmp(rel, "vendor/etc/", 11) != 0 &&
+                strncmp(rel, "system/etc/init/", 16) != 0 &&
+                strcmp(rel, "vendor/build.prop") != 0 &&
+                strcmp(rel, "vendor/bin/liquid-usb-setup.sh") != 0)
+                continue;
+            char dst[768];
+            snprintf(dst, sizeof(dst), "/dev/lqsystem/%s", rel);
+            int rc = replace_existing(dst, stg);
+            if (rc == 0) ok++; else fail++;
+            roff += (size_t)snprintf(report + roff, sizeof(report) - roff, "%s rc=%d\n", rel, rc);
+        }
+        size_t rem = pos - (size_t)(p - raw);
+        memmove(raw, p, rem);
+        pos = rem;
+    }
+    close(fd);
+    sync();
+    int urc = umount("/dev/lqsystem");
+    sync();
+    roff += (size_t)snprintf(report + roff, sizeof(report) - roff,
+                            "P12_PATCH_SUMMARY ok=%d fail=%d umount=%d\n", ok, fail, urc);
+    write_result(report);
+}
+
+static int apply_p12_patch_if_requested(void)
+{
+    struct stat st;
+    static time_t last_mtime = 0;
+    static off_t last_size = -1;
+    if (stat("/dev/lq_patch.list", &st)) {
+        last_mtime = 0;
+        last_size = -1;
+        return 0;
+    }
+    if (st.st_mtime == last_mtime && st.st_size == last_size)
+        return 0;
+    last_mtime = st.st_mtime;
+    last_size = st.st_size;
+    apply_p12_patch();
+    return 1;
 }
 
 static int is_zero_buf(const unsigned char *b, size_t n)
@@ -44,6 +172,58 @@ static int is_zero_buf(const unsigned char *b, size_t n)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "dump-logs")) {
+        static const struct { const char *path; unsigned long phys; size_t len; } chunks[] = {
+            { "/dev/lq_lqr.bin",    0x7e100000UL, 0x100000 },
+            { "/dev/lq_usb_tr.bin", 0x7e280000UL, 0x1000 },
+            { "/dev/lq_lqr2.bin",   0x7e400000UL, 0x400000 },
+            { "/dev/lq_lqlog.bin",  0x7e800000UL, 0x200000 },
+        };
+        char hwbuf[128] = {0};
+        ssize_t hwn = -1;
+        int hfd = open("/sys/devices/system/soc/soc0/hw_platform", O_RDONLY);
+        if (hfd >= 0) { hwn = read(hfd, hwbuf, sizeof(hwbuf)); close(hfd); }
+        int mfd = open("/dev/mem", O_RDONLY | O_SYNC);
+        if (mfd < 0) { perror("open /dev/mem"); return 1; }
+        int rc = 0;
+        for (size_t i = 0; i < sizeof(chunks) / sizeof(chunks[0]); i++) {
+            unsigned char *m = mmap(NULL, chunks[i].len, PROT_READ, MAP_SHARED, mfd, (off_t)chunks[i].phys);
+            if (m == MAP_FAILED) { perror("mmap dump"); rc = 1; continue; }
+            int f = open(chunks[i].path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (f < 0) { perror("open out dump"); munmap(m, chunks[i].len); rc = 1; continue; }
+            fchmod(f, 0644);
+            size_t off = 0;
+            while (off < chunks[i].len) {
+                ssize_t w = write(f, m + off, chunks[i].len - off);
+                if (w <= 0) { perror("write dump"); rc = 1; break; }
+                off += (size_t)w;
+            }
+            fsync(f);
+            close(f);
+            munmap(m, chunks[i].len);
+        }
+        close(mfd);
+        sync();
+        apply_p12_patch();
+        int ofd = open("/dev/lq_id.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (ofd >= 0) {
+            fchmod(ofd, 0644);
+            if (hwn > 0) (void)write(ofd, hwbuf, (size_t)hwn);
+            fsync(ofd);
+            close(ofd);
+        }
+        sync();
+        puts("DUMP_LOGS_DONE");
+        return rc;
+    }
+    if (argc == 2 && !strcmp(argv[1], "watch-patch")) {
+        for (;;) {
+            if (apply_p12_patch_if_requested())
+                printf("WATCH_PATCH_APPLIED\n");
+            sleep(1);
+        }
+        return 0;
+    }
     if (argc >= 3 && !strcmp(argv[1], "phycr-read")) {
         int fd = open("/dev/mem", O_RDWR | O_SYNC);
         if (fd < 0) { perror("open PHY CR"); return 1; }
@@ -86,6 +266,13 @@ int main(int argc, char **argv)
             return 1;
         }
         puts(readonly ? "P12_MOUNTED_RO" : "P12_MOUNTED_RW");
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "umount-system")) {
+        int n = 0;
+        while (umount2("/system", MNT_DETACH) == 0) n++;
+        sync();
+        printf("UMOUNTED_SYSTEM_ROUNDS=%d\n", n);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "umount-p12")) {

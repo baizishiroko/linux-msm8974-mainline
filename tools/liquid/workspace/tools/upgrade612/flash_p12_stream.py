@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
+import argparse
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-import dev
+import liquid_target as target
 
-IMG = Path(r"G:\msm8974\out\liquid-a12-03\system-a12-liquid.raw.img")
+IMG = Path(r"G:\msm8974\out\liquid-a12-05\system-a12-liquid.raw.img")
+RESCUE = Path(r"G:\msm8974\out\upgrade-612-physical-03\boot-rescue-ram.img")
 END_OFF = 0xBFE00000
 ALWAYS_UNTIL = 0x60000000
 
@@ -16,56 +18,73 @@ def _q(s):
     return "'" + s.replace("'", "'\\''") + "'"
 
 
+def run(args, timeout=60):
+    return target.run(args, timeout=timeout)
+
+
+def wait_fastboot(timeout=40):
+    end = time.time() + timeout
+    while time.time() < end:
+        serial = target.liquid_fb_serial()
+        if serial:
+            rc, out = run([target.FB, "-s", serial, "getvar", "product"], timeout=8)
+            if rc == 0 and "MSM8974" in out:
+                return serial
+        time.sleep(1)
+    raise RuntimeError("verified LIQUID fastboot did not appear")
+
+
+def wait_rescue_adb(timeout=60):
+    end = time.time() + timeout
+    while time.time() < end:
+        for tid, _serial, _state in target.adb_transports():
+            if target.identify_adb(tid) != "liquid_3.4":
+                continue
+            rc, out = run(
+                [target.ADB, "-t", tid, "shell",
+                 "/sbin/lqblk pread /dev/block/mmcblk0p12 /dev/sb_probe.bin 0x400 0x400"],
+                timeout=8,
+            )
+            if rc == 0 and "pread ok" in out:
+                return tid
+        time.sleep(1)
+    raise RuntimeError("LIQUID rescue ADB did not appear")
+
+
 def main():
-    dev.run([dev.ADB, "reboot", "bootloader"], check=False)
-    ser_fb = dev.fb_serial(timeout_s=30)
-    # If rescue image already running (not in adb/fastboot msm8974), still reboot to bootloader via its serial
-    if not ser_fb:
-        rc, out = dev.run([dev.ADB, "devices"], check=False)
-        for line in out.splitlines()[1:]:
-            ps = line.split()
-            if len(ps) == 2 and ps[1] == "device" and ps[0] != "DEVICE_SERIAL_REQUIRED":
-                dev.run([dev.ADB, "-s", ps[0], "reboot", "bootloader"], check=False)
-                break
-        ser_fb = dev.fb_serial(timeout_s=30)
-    assert ser_fb, "fastboot did not appear"
-    rc, out = dev.fb(["getvar", "product"], check=False, serial=ser_fb)
-    assert "MSM8974" in out, out
-    rc, out = dev.fb(["boot", str(Path(r"G:\msm8974\out\upgrade-612-physical-03\boot-rescue-ram.img"))],
-                     timeout=90, check=False, serial=ser_fb)
-    assert rc == 0, out
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--image", type=Path, default=IMG)
+    ap.add_argument("--rescue", type=Path, default=RESCUE)
+    args = ap.parse_args()
+    assert args.image.is_file() and args.image.stat().st_size >= END_OFF
+    assert args.rescue.is_file()
+
+    current = target.find_liquid("any")
+    if current and current[0] == "adb":
+        run([target.ADB, "-t", current[1], "reboot", "bootloader"], timeout=10)
+    ser_fb = wait_fastboot()
+    rc, out = run([target.FB, "-s", ser_fb, "boot", str(args.rescue)], timeout=90)
+    assert rc == 0, "rescue fastboot boot failed"
     print("rescue boot sent", flush=True)
 
-    t0 = time.time()
-    s = None
-    # kill-server once so stale offline entries clear
-    dev.run([dev.ADB, "kill-server"], check=False)
-    time.sleep(2)
-    while time.time() - t0 < 60:
-        rc, out = dev.run([dev.ADB, "devices"], check=False)
-        for line in out.splitlines()[1:]:
-            parts = line.split()
-            if len(parts) == 2 and parts[1] == "device" and parts[0] != "DEVICE_SERIAL_REQUIRED":
-                s = parts[0]
-                break
-        if s:
-            break
-        time.sleep(1)
-    assert s, "rescue adb did not come up"
-    print("rescue adb online:", s, flush=True)
-    time.sleep(2)
+    tid = wait_rescue_adb()
+    print("verified LIQUID rescue ADB online", flush=True)
 
     def sh(cmd, t=60):
-        return dev.run([dev.ADB, "-s", s, "shell", cmd], timeout=t, check=False)
+        return run([target.ADB, "-t", tid, "shell", cmd], timeout=t)
 
-    print("check lqblk:", sh("/sbin/lqblk pread /dev/block/mmcblk0p12 /dev/sb.bin 0x400 0x400")[1].strip(), flush=True)
+    rc, out = sh("/sbin/lqblk pread /dev/block/mmcblk0p12 /dev/sb.bin 0x400 0x400")
+    assert rc == 0 and "pread ok" in out, "lqblk p12 probe failed"
+    print("p12 probe ok", flush=True)
 
     CHUNK = 16 * 1024 * 1024
     BATCH = 4
+    tmpdir = Path(__file__).parent / "flash_chunks"
+    tmpdir.mkdir(exist_ok=True)
     t1 = time.time()
     written_bytes = 0
     skipped_bytes = 0
-    with IMG.open("rb") as f:
+    with args.image.open("rb") as f:
         off = 0
         while off < END_OFF:
             lines = []
@@ -79,10 +98,11 @@ def main():
                     skipped_bytes += len(data)
                     off += want
                     continue
-                tmp = Path(rf"G:\msm8974\tools\upgrade612\pc_{i}.tmp")
+                tmp = tmpdir / f"pc_{i}.tmp"
                 tmp.write_bytes(data)
                 rem = f"/dev/lq_c{i}.bin"
-                dev.run([dev.ADB, "-s", s, "push", str(tmp), rem], timeout=90)
+                rc, out = run([target.ADB, "-t", tid, "push", str(tmp), rem], timeout=90)
+                assert rc == 0, f"push failed at {hex(off)}"
                 tmp.unlink(missing_ok=True)
                 lines.append(f"/sbin/lqblk pwrite_rm /dev/block/mmcblk0p12 {rem} {hex(off)} || exit 1")
                 written_bytes += len(data)
@@ -99,11 +119,12 @@ def main():
     # Verify 4 random/mapped offsets match image.
     for off in (0, 0x100000, 0x40000000, 0x80000000):
         sh(f"/sbin/lqblk pread /dev/block/mmcblk0p12 /dev/v_{off:x}.bin {hex(off)} 0x100000")
-        loc = Path(rf"G:\msm8974\tools\upgrade612\vv_{off:x}.bin")
-        dev.run([dev.ADB, "-s", s, "pull", f"/dev/v_{off:x}.bin", str(loc)], timeout=30)
+        loc = tmpdir / f"vv_{off:x}.bin"
+        rc, out = run([target.ADB, "-t", tid, "pull", f"/dev/v_{off:x}.bin", str(loc)], timeout=30)
+        assert rc == 0, f"pull failed at {hex(off)}"
         got = loc.read_bytes()
         loc.unlink(missing_ok=True)
-        with IMG.open("rb") as f:
+        with args.image.open("rb") as f:
             f.seek(off)
             exp = f.read(0x100000)
         assert got == exp, f"mismatch at {hex(off)}"

@@ -16,6 +16,8 @@
 #include <linux/mutex.h>
 #include <linux/kmsg_dump.h>
 #include <linux/sysfs.h>
+#include <linux/fdtable.h>
+#include <linux/sched/task.h>
 #include <linux/kobject.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -35,6 +37,8 @@
 #define SPMI_BASE         0xfc4cf000UL
 #define KPSS_WDT_PHYS     0xf9017000UL
 #define WDT_TICK_HZ       32768U
+#define WDT_SAFE_BARK_SECONDS 25U
+#define WDT_SAFE_BITE_SECONDS 30U
 
 /* Warm-reset preserved RAM log mirror written by rescue (separate from lqram console). */
 #define LQLOG_PHYS        0x7e800000UL
@@ -57,6 +61,8 @@ static int scm_atomic2(u32 svc, u32 cmd, u32 a1, u32 a2);
 static int scm_atomic1(u32 svc, u32 cmd, u32 a1);
 
 static int rescue_seconds = 120;
+static int rescue_usb_poke;
+module_param(rescue_usb_poke, int, 0644);
 module_param(rescue_seconds, int, 0644);
 
 
@@ -97,6 +103,15 @@ static void feed_lqlog(void)
 		len = 0;
 		if (!kmsg_dump_get_line(&lql_iter, true, tmp, sizeof(tmp), &len) || !len)
 			break;
+		if (strstr(tmp, "LQ_ANDROID_BOOT_COMPLETED") ||
+		    strstr(tmp, "LQ_DISARM_RESCUE")) {
+			rescue_seconds = 0;
+			if (wdt_va) {
+				writel(0, wdt_va + 0x08);
+				wmb();
+			}
+			clear_dload_set_reason(REASON_NORMAL);
+		}
 		n = min_t(int, (int)len, LQLOG_MAX - 512 - lq_off);
 		memcpy_toio(lqlog_va + 4096 + lq_off, tmp, n);
 		lq_off += n;
@@ -324,8 +339,12 @@ static ssize_t rescue_seconds_store(struct kobject *kobj, struct kobj_attribute 
 		clear_dload_set_reason(REASON_NORMAL);
 	} else if (v > 0) {
 		if (wdt_va) {
-			writel(32768 * (v + 15), wdt_va + 0x10);
-			writel(32768 * (v + 15), wdt_va + 0x14);
+			/* KPSS WDT has a 20-bit tick counter (max 0xfffff).  The rescue
+			 * kthread enforces the user-visible software timeout; hardware
+			 * stays armed as a short safety net and is petted by the kthread.
+			 */
+			writel(WDT_TICK_HZ * WDT_SAFE_BARK_SECONDS, wdt_va + 0x10);
+			writel(WDT_TICK_HZ * WDT_SAFE_BITE_SECONDS, wdt_va + 0x14);
 			pet_hw_wdt();
 			writel(1, wdt_va + 0x08);
 			wmb();
@@ -348,9 +367,6 @@ static int rescue_kthread(void *unused)
 	int ticks = 0;
 	unsigned long start_jiffies = jiffies;
 	long timeout_ticks = 0;
-
-	if (rescue_seconds > 0)
-		timeout_ticks = msecs_to_jiffies((unsigned long)rescue_seconds * 1000L);
 	while (!kthread_should_stop()) {
 		if (rescue_seconds != 0) {
 			clear_dload_set_reason(REASON_FASTBOOT);
@@ -358,6 +374,7 @@ static int rescue_kthread(void *unused)
 		}
 		feed_lqlog();
 
+		timeout_ticks = msecs_to_jiffies((unsigned long)rescue_seconds * 1000L);
 		if (rescue_seconds > 0 &&
 		    time_after(jiffies, start_jiffies + timeout_ticks)) {
 			pr_emerg("LQRESCUE: timeout (%d s) reached, hard resetting to bootloader\n",
@@ -366,15 +383,11 @@ static int rescue_kthread(void *unused)
 		}
 		ticks++;
 		msleep(200);
-		if (ticks == 20)
-			liquid_msm8974_usb_post_gadget();
-		if (ticks == 20 || ticks == 25 || ticks == 50 || ticks == 100 || ticks == 175)
-			liquid_msm8974_usb_log_status();
-		if (ticks == 50 || ticks == 100 || ticks == 175) {
-			unsigned int attempt = (ticks == 50) ? 1 : ((ticks == 100) ? 2 : 3);
-
-			liquid_msm8974_usb_link_check(attempt);
-			liquid_msm8974_usb_log_status();
+		if (rescue_usb_poke) {
+			if (ticks == 20)
+				liquid_msm8974_usb_post_gadget();
+			if (ticks == 20 || ticks == 25 || ticks == 50 || ticks == 100 || ticks == 175)
+				liquid_msm8974_usb_log_status();
 		}
 		if (ticks == 25) {
 			sys_mount("debugfs", "/sys/kernel/debug", "debugfs", 0, NULL);
@@ -462,8 +475,8 @@ static int __init rescue_early_init(void)
 	if (wdt_va && rescue_seconds > 0) {
 		writel(0, wdt_va + 0x08);
 		writel(1, wdt_va + 0x04);
-		writel(WDT_TICK_HZ * (rescue_seconds + 5), wdt_va + 0x10);
-		writel(WDT_TICK_HZ * (rescue_seconds + 10), wdt_va + 0x14);
+		writel(WDT_TICK_HZ * WDT_SAFE_BARK_SECONDS, wdt_va + 0x10);
+		writel(WDT_TICK_HZ * WDT_SAFE_BITE_SECONDS, wdt_va + 0x14);
 		writel(1, wdt_va + 0x08);
 		wmb();
 		wdt_sts = readl(wdt_va + 0x0c);

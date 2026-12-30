@@ -1,6 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0
 menu "Android"
 
+config ASHMEM
+	bool "Android Anonymous Shared Memory (ashmem)"
+	depends on MMU && SHMEM
+	default n
+	help
+	  Anonymous shared memory device used by Android userspace.
+
 config ANDROID_BINDER_IPC
 	bool "Android Binder IPC Driver"
 	depends on MMU

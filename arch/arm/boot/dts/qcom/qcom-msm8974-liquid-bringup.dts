@@ -140,10 +140,10 @@
 		/delete-property/ vdd_l2_lvs1_2_3-supply;
 		/delete-property/ vdd_l4_l11-supply;
 		/delete-property/ vdd_l5_l7-supply;
-		/delete-property/ vdd_l6_l12_l14_l15-supply;
+		vdd_l6_l12_l14_l15-supply = <&vreg_vph_pwr>;
 		/delete-property/ vdd_l8_l16_l18_l19-supply;
 		/delete-property/ vdd_l9_l10_l17_l22-supply;
-		/delete-property/ vdd_l13_l20_l23_l24-supply;
+		vdd_l13_l20_l23_l24-supply = <&vreg_vph_pwr>;
 		/delete-property/ vdd_l21-supply;
 		pm8941_s3: s3 {
 			regulator-min-microvolt = <1800000>;
@@ -181,8 +181,9 @@
 		clocks = <&gcc GCC_USB30_MASTER_CLK>,
 			 <&gcc GCC_SYS_NOC_USB3_AXI_CLK>,
 			 <&gcc GCC_USB30_SLEEP_CLK>,
-			 <&gcc GCC_USB2A_PHY_SLEEP_CLK>;
-		clock-names = "core", "bus_early", "sleep", "sleep_a";
+			 <&gcc GCC_USB2A_PHY_SLEEP_CLK>,
+			 <&rpmcc RPM_SMD_DIFF_CLK>;
+		clock-names = "core", "bus_early", "sleep", "sleep_a", "ref_clk";
 		assigned-clocks = <&gcc GCC_USB30_MASTER_CLK>;
 		assigned-clock-rates = <125000000>;
 		resets = <&gcc GCC_USB_30_BCR>;
@@ -193,12 +194,15 @@
 			compatible = "snps,dwc3";
 			reg = <0xf9200000 0x10000>;
 			interrupts = <GIC_SPI 131 IRQ_TYPE_LEVEL_HIGH>;
-			clocks = <&gcc GCC_USB30_MOCK_UTMI_CLK>;
-			clock-names = "utmi";
+			clocks = <&gcc GCC_USB30_MOCK_UTMI_CLK>,
+				 <&rpmcc RPM_SMD_DIFF_CLK>;
+			clock-names = "utmi", "ref_clk";
+			assigned-clocks = <&gcc GCC_USB30_MOCK_UTMI_CLK>,
+					  <&gcc GCC_USB30_MASTER_CLK>;
+			assigned-clock-rates = <60000000>, <125000000>;
 			dr_mode = "peripheral";
-			maximum-speed = "super-speed";
+			maximum-speed = "high-speed";
 			snps,hsphy_interface = "utmi";
-			snps,u2exit_lfps_quirk;
 			snps,dis-tx-ipgap-linecheck-quirk;
 		};
 	};

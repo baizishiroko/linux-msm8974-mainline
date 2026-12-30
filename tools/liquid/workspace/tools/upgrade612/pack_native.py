@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Package a native LIQUID 6.12 build into a legacy boot image."""
+import argparse
+import gzip
+import json
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess as sp
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from mainline.check_carveouts import inspect
+from pack_boot import pack_image, parse_image
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=Path)
+    parser.add_argument("out", type=Path, help="directory containing miniram.gz and qcdt.img")
+    parser.add_argument("tag")
+    args = parser.parse_args()
+    require(re.fullmatch(r"[a-z0-9_-]{1,24}", args.tag) is not None, "invalid tag")
+    boot = args.build / "arch/arm/boot"
+    config = (args.build / ".config").read_text().splitlines()
+    for flag in (
+        "CONFIG_MSM8974_LIQUID_BRINGUP=y",
+        "CONFIG_ARM_APPENDED_DTB=y",
+        "# CONFIG_ARM_ATAG_DTB_COMPAT is not set",
+        'CONFIG_CMDLINE=""',
+        "CONFIG_USB_G_SERIAL=y",
+        "CONFIG_U_SERIAL_CONSOLE=y",
+    ):
+        require(flag in config, f"missing {flag}")
+    release = (args.build / "include/config/kernel.release").read_text().strip()
+    require(release.startswith("6.12."), "unexpected kernel release")
+    ramdisk = args.out / "miniram.gz"
+    qcdt = args.out / "qcdt.img"
+    require(b"TRAILER!!!" in gzip.decompress(ramdisk.read_bytes()), "invalid miniram")
+    require(qcdt.read_bytes().startswith(b"QCDT"), "invalid QCDT")
+
+    dest = args.out / args.tag
+    dest.mkdir(parents=True, exist_ok=False)
+    dtb = dest / "liquid-bringup.dtb"
+    shutil.copyfile(boot / "dts/qcom/qcom-msm8974-liquid-bringup.dtb", dtb)
+    cmdline = (
+        "console=lqram console=ttyGS0,115200 root=/dev/mmcblk0p12 rootfstype=ext4 "
+        "rootwait ro rootflags=noload init=/init maxcpus=1 cpuidle.off=1 "
+        "clk_ignore_unused regulator_ignore_unused reboot=w panic=10 loglevel=8 "
+        "ignore_loglevel androidboot.hardware=qcom androidboot.selinux=permissive "
+        'selinux=1 enforcing=0 gserial.use_acm=1 dyndbg="file drivers/usb/dwc3/gadget.c +p" '
+        f"liquid.build={args.tag}"
+    )
+    start, tags, kernel_addr = 0x02000000, 0x01E00000, 0x8000
+    end = start + ramdisk.stat().st_size
+    for key, kind, value in (
+        ("bootargs", "s", cmdline),
+        ("linux,initrd-start", "x", f"{start:x}"),
+        ("linux,initrd-end", "x", f"{end:x}"),
+    ):
+        sp.run(["fdtput", "-t", kind, str(dtb), "/chosen", key, value], check=True)
+        got = sp.check_output(["fdtget", "-t", kind, str(dtb), "/chosen", key], text=True).strip()
+        require(got == value, f"chosen {key} mismatch: {got!r}")
+    carveouts = inspect(dtb)
+    (dest / "carveouts.json").write_text(json.dumps(carveouts, indent=2) + "\n", encoding="utf-8")
+    for name, base, size in (
+        ("lqram_log", "7e100000", "100000"),
+        ("lqusb_trace", "7e280000", "1000"),
+        ("lqr2_log", "7e400000", "400000"),
+        ("lqrescue_log", "7e800000", "200000"),
+    ):
+        node = f"/reserved-memory/{name}@{base}"
+        reg = sp.check_output(["fdtget", "-t", "x", str(dtb), node, "reg"], text=True).split()
+        require(reg == [base, size], f"unexpected reservation {node}: {reg}")
+
+    zimage = (boot / "zImage").read_bytes()
+    dtb_bytes = dtb.read_bytes()
+    require(struct.unpack(">I", dtb_bytes[:4])[0] == 0xD00DFEED, "bad DTB magic")
+    appended = zimage + dtb_bytes
+    appended_path = dest / "zImage-dtb"
+    appended_path.write_bytes(appended)
+    image_size = (boot / "Image").stat().st_size
+    require(kernel_addr + max(image_size, len(appended)) <= tags, "kernel overlaps tags/QCDT")
+    require(tags + qcdt.stat().st_size <= start and end <= 0x05D00000, "ramdisk exceeds RAM window")
+
+    image = dest / "boot.img"
+    pack_image(
+        kernel_path=appended_path,
+        ramdisk_path=ramdisk,
+        dt_path=qcdt,
+        output_path=image,
+        cmdline=cmdline,
+        kernel_addr=kernel_addr,
+        ramdisk_addr=start,
+        tags_addr=tags,
+        page_size=2048,
+        board_name="liquid-msm8974",
+    )
+    header, parts = parse_image(image)
+    require(image.stat().st_size <= 16 << 20, "boot image exceeds 16 MiB partition")
+    require(header["id_matches_payload"], "boot image id mismatch")
+    require(header["cmdline"] == cmdline, "boot header cmdline mismatch")
+    require(parts[:4] == (appended, ramdisk.read_bytes(), b"", qcdt.read_bytes()), "payload mismatch")
+    meta = {
+        "tag": args.tag,
+        "release": release,
+        "image_bytes": image.stat().st_size,
+        "kernel_dtb_bytes": len(appended),
+        "initrd_end": hex(end),
+        "dtb_carveouts_ok": carveouts["coverage_passed"],
+        "cmdline": cmdline,
+    }
+    (dest / "build.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(meta, indent=2))
+
+
+if __name__ == "__main__":
+    main()
