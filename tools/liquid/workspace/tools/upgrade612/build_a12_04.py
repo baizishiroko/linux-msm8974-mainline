@@ -15,7 +15,7 @@ PROJECT = Path("/mnt/g/msm8974")
 BASE_IMG = Path("/root/a12/liquid-a12-02/candidate.img")
 A11_IMG = PROJECT / "out/liquid-a11-offline-03/system.raw.img"
 # Build and test images live on WSL native ext4 for fast I/O; small artifacts are mirrored to G:.
-REVISION = os.environ.get("LIQUID_A12_REVISION", "20")
+REVISION = os.environ.get("LIQUID_A12_REVISION", "21")
 OUT_DIR = Path(os.environ.get("LIQUID_A12_OUT_DIR", f"/root/out/liquid-a12-{REVISION}"))
 OUT_IMG = OUT_DIR / "system-a12-liquid.raw.img"
 WORK_IMG = Path(os.environ.get("LIQUID_A12_WORK_IMG", f"/root/a12_work/a12-{REVISION}.raw.img"))
@@ -555,7 +555,8 @@ try:
     disable_vendor = {
         "vendor.touch-hal-1-0-samsung", "vendor.trust-hal-1-0",
         "vendor.gnss_service", "vendor.ir-hal-1-0", "vendor.memtrack-hal-1-0",
-        "vendor.light-hal-2-0", "qseecomd",
+        "vendor.light-hal-2-0", "qseecomd", "qcamerasvr", "qmuxd",
+        "thermal-engine", "adsprpcd", "mpdecision", "vendor.bluetooth-1-0",
     }
     enable_vendor = {"vendor.power"}
     enc_pat = re.compile(r"\s+(encryption=(Require|None|Options)|key=\S+)")
@@ -572,6 +573,8 @@ try:
                 if l.strip().startswith("mkdir "):
                     l = enc_pat.sub("", l)
                 if "zygote" in rcf.name and "abort_fuse" in l:
+                    continue
+                if l.strip() == "start mpdecision":
                     continue
                 lines2.append(l)
             t = "\n".join(lines2) + "\n"
