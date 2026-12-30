@@ -180,8 +180,9 @@
 		reg = <0xf92f8800 0x8000>;
 		clocks = <&gcc GCC_USB30_MASTER_CLK>,
 			 <&gcc GCC_SYS_NOC_USB3_AXI_CLK>,
-			 <&gcc GCC_USB30_SLEEP_CLK>;
-		clock-names = "core", "bus_early", "sleep";
+			 <&gcc GCC_USB30_SLEEP_CLK>,
+			 <&gcc GCC_USB2A_PHY_SLEEP_CLK>;
+		clock-names = "core", "bus_early", "sleep", "sleep_a";
 		assigned-clocks = <&gcc GCC_USB30_MASTER_CLK>;
 		assigned-clock-rates = <125000000>;
 		resets = <&gcc GCC_USB_30_BCR>;
@@ -195,14 +196,19 @@
 			clocks = <&gcc GCC_USB30_MOCK_UTMI_CLK>;
 			clock-names = "utmi";
 			dr_mode = "peripheral";
-			maximum-speed = "high-speed";
+			maximum-speed = "super-speed";
 			snps,hsphy_interface = "utmi";
-			snps,dis_u3_susphy_quirk;
-			snps,dis_u2_susphy_quirk;
-			snps,dis_enblslpm_quirk;
-			snps,dis-del-phy-power-chg-quirk;
+			snps,u2exit_lfps_quirk;
 			snps,dis-tx-ipgap-linecheck-quirk;
-			snps,ref-clock-period-ns = <52>;
 		};
+	};
+};
+
+/* Break upstream pm8941.dtsi dependency cycle (vin_5vs-supply pointed at child s4),
+ * allowing qcom_spmi-regulator to probe on pm8941@1.
+ */
+&pm8941_1 {
+	regulators {
+		/delete-property/ vin_5vs-supply;
 	};
 };

@@ -53,6 +53,9 @@ static DEFINE_SPINLOCK(spmi_lock);
 static bool spmi_busy_warned;
 static bool spmi_linux_owned;
 
+static int scm_atomic2(u32 svc, u32 cmd, u32 a1, u32 a2);
+static int scm_atomic1(u32 svc, u32 cmd, u32 a1);
+
 static int rescue_seconds = 120;
 module_param(rescue_seconds, int, 0644);
 
@@ -82,7 +85,7 @@ static void pet_hw_wdt(void)
 static void feed_lqlog(void)
 {
 	int total, n;
-	char tmp[1024];
+	char tmp[512];
 	size_t len;
 	static int lq_off;
 
@@ -90,11 +93,11 @@ static void feed_lqlog(void)
 		return;
 	if (!mutex_trylock(&lql_lock))
 		return;
-	while (lq_off < LQLOG_MAX - 1024) {
+	while (lq_off < LQLOG_MAX - 512) {
 		len = 0;
 		if (!kmsg_dump_get_line(&lql_iter, true, tmp, sizeof(tmp), &len) || !len)
 			break;
-		n = min_t(int, (int)len, LQLOG_MAX - 1024 - lq_off);
+		n = min_t(int, (int)len, LQLOG_MAX - 512 - lq_off);
 		memcpy_toio(lqlog_va + 4096 + lq_off, tmp, n);
 		lq_off += n;
 	}
@@ -182,23 +185,27 @@ static void pmic_configure_warm_reset(void)
 	u16 rst_en;
 	int r1, r2, r3;
 
-	/* PM8941 PON is SID 0, base 0x0800 (qcom,system-reset in stock DT). */
+	/* Stock qpnp_pon_system_pwr_off(PON_POWER_OFF_WARM_RESET=0x01):
+	 * - mode register is ALWAYS 0x085a (low nibble = 1 for warm reset)
+	 * - reset-enable lock bit (BIT7) lives in 0x085a when rev2==0, in 0x085b when rev2!=0
+	 */
 	r1 = spmi_read1_v1(0, 0x0801, &rev2);
 	rst_en = (rev2 == 0x00) ? 0x085a : 0x085b;
 	r2 = spmi_read1_v1(0, rst_en, &v);
 	if (r2 == 0)
 		spmi_write1_v1(0, rst_en, v & ~0x80);
 	udelay(600);
-	if (spmi_read1_v1(0, 0x085a, &v) == 0)
-		spmi_write1_v1(0, 0x085a, (v & 0xf0) | 0x01); /* WARM_RESET = 1 */
-	if (spmi_read1_v1(0, rst_en, &v) == 0)
-		spmi_write1_v1(0, rst_en, v | 0x80);
+	spmi_read1_v1(0, 0x085a, &v);
+	spmi_write1_v1(0, 0x085a, (v & 0xf0) | 0x01);
+	udelay(50);
+	spmi_read1_v1(0, rst_en, &v);
+	spmi_write1_v1(0, rst_en, v | 0x80);
 	udelay(100);
 	r3 = spmi_read1_v1(0, 0x085a, &v);
 	if (!spmi_busy_warned || atomic_read(&dying) > 0) {
 		spmi_busy_warned = true;
-		printk(KERN_EMERG "LQRESCUE: PMIC warm-reset rev2=0x%02x r=%d/%d/%d ps0x85a=0x%02x\n",
-		       rev2, r1, r2, r3, v);
+		printk(KERN_EMERG "LQRESCUE: PMIC warm-reset rev2=0x%02x r=%d/%d/%d ps0x85a=0x%02x rst_en=0x%04x\n",
+		       rev2, r1, r2, r3, v, rst_en);
 	}
 }
 
@@ -207,40 +214,60 @@ static void __noreturn hard_reset_hw(u32 reason)
 	int cnt = atomic_inc_return(&dying);
 
 	if (cnt == 1 || cnt == 3) {
-		clear_dload_set_reason(reason);
 		feed_lqlog();
 	}
+	/* Disable SPMI arbiter access ownership guard by using raw emergency PMIC write:
+	 * temporarily release spmi_linux_owned so warm reset config always reaches hardware.
+	 */
+	spmi_linux_owned = false;
+
+	/* Turn off KPSS watchdog while reconfiguring PMIC so it cannot bite mid-sequence. */
 	if (wdt_va) {
 		writel(0, wdt_va + 0x08);
 		wmb();
 	}
 	pmic_configure_warm_reset();
-	clear_dload_set_reason(reason);
 
+	/* Clear dload cookies AFTER PMIC setup, write fastboot reason LAST. */
+	if (imem_va) {
+		writel(0, imem_va + IMEM_DLOAD0);
+		writel(0, imem_va + IMEM_DLOAD1);
+		writel(0, imem_va + IMEM_EMERG);
+		writel(0, imem_va + IMEM_EMERG + 0x04);
+		writel(0, imem_va + IMEM_EMERG + 0x08);
+		writel(0, imem_va + IMEM_CAUSE);
+		writel(reason, imem_va + IMEM_REASON);
+		wmb();
+	}
+
+	/* Stock restart_v2 sequence: disable TZ wdog-debug, halt SPMI arbiter, then drop PS_HOLD */
+	scm_atomic2(1 /* SCM_SVC_BOOT */, 0x9, 1, 0);
+	wmb();
+	scm_atomic1(9 /* SCM_SVC_PWR */, 1 /* DISABLE_PMIC_ARBITER */, 0);
+	wmb();
 	if (pshold_va) {
 		writel(0, pshold_va);
 		wmb();
 	}
-	mdelay(2500);
+	mdelay(1500);
+	/* Fallback: trigger short KPSS WDT bite (128ms) */
 	if (wdt_va) {
+		u32 t = (128 * WDT_TICK_HZ) / 1000;
 		writel(0, wdt_va + 0x08);
 		writel(1, wdt_va + 0x04);
-		writel(32768 * 2, wdt_va + 0x10);
-		writel(32768, wdt_va + 0x14);
+		writel(t, wdt_va + 0x10);
+		writel(t, wdt_va + 0x14);
 		writel(1, wdt_va + 0x08);
 		wmb();
 	}
-	if (pshold_va)
-		writel(0, pshold_va);
-	mdelay(10000);
-	panic("LQRESCUE: all reset methods exhausted");
+	mdelay(3000);
+	panic("LQRESCUE: reset fallback exhausted");
 }
 
 static int sys_off_rescue_cb(struct sys_off_data *data)
 {
-	u32 reason = REASON_NORMAL;
+	u32 reason = REASON_FASTBOOT;
 
-	atomic_set(&dying, 5);
 	if (data && data->cmd) {
 		if (!strncmp(data->cmd, "bootloader", 10) ||
 		    !strncmp(data->cmd, "fastboot", 8))
@@ -248,24 +275,7 @@ static int sys_off_rescue_cb(struct sys_off_data *data)
 		else if (!strncmp(data->cmd, "recovery", 8))
 			reason = 0x77665502U;
 	}
-	feed_lqlog();
-	pmic_configure_warm_reset();
-	clear_dload_set_reason(reason);
-	if (pshold_va) {
-		writel(0, pshold_va);
-		wmb();
-	}
-	mdelay(3000);
-	if (wdt_va) {
-		writel(0, wdt_va + 0x08);
-		writel(1, wdt_va + 0x04);
-		writel(32768, wdt_va + 0x10);
-		writel(8192, wdt_va + 0x14);
-		writel(1, wdt_va + 0x08);
-		wmb();
-	}
-	mdelay(5000);
-	return NOTIFY_DONE;
+	hard_reset_hw(reason);
 }
 
 static int panic_rescue_notify(struct notifier_block *nb, unsigned long action, void *data)
@@ -356,8 +366,16 @@ static int rescue_kthread(void *unused)
 		}
 		ticks++;
 		msleep(200);
-		if (ticks == 25 || ticks == 100)
+		if (ticks == 20)
+			liquid_msm8974_usb_post_gadget();
+		if (ticks == 20 || ticks == 25 || ticks == 50 || ticks == 100 || ticks == 175)
 			liquid_msm8974_usb_log_status();
+		if (ticks == 50 || ticks == 100 || ticks == 175) {
+			unsigned int attempt = (ticks == 50) ? 1 : ((ticks == 100) ? 2 : 3);
+
+			liquid_msm8974_usb_link_check(attempt);
+			liquid_msm8974_usb_log_status();
+		}
 		if (ticks == 25) {
 			sys_mount("debugfs", "/sys/kernel/debug", "debugfs", 0, NULL);
 			struct file *df = filp_open("/sys/kernel/debug/devices_deferred", O_RDONLY, 0);
@@ -400,6 +418,23 @@ static int scm_atomic2(u32 svc, u32 cmd, u32 a1, u32 a2)
 	return (int)r0;
 }
 
+static int scm_atomic1(u32 svc, u32 cmd, u32 a1)
+{
+	u32 cmd_reg = ((((svc << 10) | (cmd & 0x3ff)) << 12) | (0x1 << 8) | BIT(5) | 1);
+	u32 context_id = 0;
+	register u32 r0 asm("r0") = cmd_reg;
+	register u32 r1 asm("r1") = (u32)(uintptr_t)&context_id;
+	register u32 r2 asm("r2") = a1;
+
+	asm volatile(
+		".arch_extension sec\n"
+		"smc #0\n"
+		: "+r"(r0)
+		: "r"(r1), "r"(r2)
+		: "memory", "cc");
+	return (int)r0;
+}
+
 static int __init rescue_early_init(void)
 {
 	u32 wdt_sts = 0;
@@ -415,7 +450,7 @@ static int __init rescue_early_init(void)
 	lqlog_va = ioremap(LQLOG_PHYS, LQLOG_MAX + 4096);
 
 	/* 1. Tell TZ to let watchdog bite instead of bark-only debug mode. */
-	scm_rc = scm_atomic2(1 /* SCM_SVC_BOOT */, 0x9 /* WDOG_DEBUG_BOOT_PART */, 1, 0);
+	scm_rc = scm_atomic2(1 /* SCM_SVC_BOOT */, 0x9 /* WDOG_DEBUG_BOOT_PART */, 1, 0); /* (1,0) = disable wdog debug per msm_disable_wdog_debug */
 
 	/* 2. Configure PMIC PS_HOLD reset type = WARM_RESET while we are still early. */
 	pmic_configure_warm_reset();
@@ -424,11 +459,11 @@ static int __init rescue_early_init(void)
 	clear_dload_set_reason(REASON_FASTBOOT);
 
 	/* 4. Turn ON hardware watchdog immediately. */
-	if (wdt_va) {
+	if (wdt_va && rescue_seconds > 0) {
 		writel(0, wdt_va + 0x08);
 		writel(1, wdt_va + 0x04);
-		writel(WDT_TICK_HZ * rescue_seconds, wdt_va + 0x10);
-		writel(WDT_TICK_HZ * rescue_seconds, wdt_va + 0x14);
+		writel(WDT_TICK_HZ * (rescue_seconds + 5), wdt_va + 0x10);
+		writel(WDT_TICK_HZ * (rescue_seconds + 10), wdt_va + 0x14);
 		writel(1, wdt_va + 0x08);
 		wmb();
 		wdt_sts = readl(wdt_va + 0x0c);
@@ -452,12 +487,15 @@ static int __init rescue_late_init(void)
 
 	/* Hand SPMI arbiter exclusively to the kernel's SPMI driver from now on. */
 	spmi_linux_owned = true;
-	register_sys_off_handler(SYS_OFF_MODE_RESTART, 250, sys_off_rescue_cb, NULL);
+	register_sys_off_handler(SYS_OFF_MODE_RESTART, 200, sys_off_rescue_cb, NULL);
 	atomic_notifier_chain_register(&panic_notifier_list, &panic_rescue_nb);
 	bus_for_each_dev(&platform_bus_type, NULL, NULL, unbound_dev_cb);
 	lq_kobj = kobject_create_and_add("lqrescue", kernel_kobj);
-	if (lq_kobj)
-		sysfs_create_group(lq_kobj, &lq_group);
+	if (lq_kobj) {
+		int ret = sysfs_create_group(lq_kobj, &lq_group);
+		if (ret)
+			pr_warn("LQRESCUE: sysfs_create_group failed: %d\n", ret);
+	}
 	kthread_run(rescue_kthread, NULL, "lq-rescue");
 	pr_emerg("LQRESCUE: late init ok, kthread petting HW wdt, timeout=%ds\n", rescue_seconds);
 	return 0;

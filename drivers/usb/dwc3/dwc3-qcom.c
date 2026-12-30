@@ -813,6 +813,9 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	if (qcom->mode != USB_DR_MODE_HOST)
 		dwc3_qcom_vbus_override_enable(qcom, true);
 
+	if (of_machine_is_compatible("qcom,msm8974-liquid-bringup"))
+		liquid_msm8974_usb_post_gadget();
+
 	/* register extcon to override sw_vbus on Vbus change later */
 	ret = dwc3_qcom_register_extcon(qcom);
 	if (ret)
