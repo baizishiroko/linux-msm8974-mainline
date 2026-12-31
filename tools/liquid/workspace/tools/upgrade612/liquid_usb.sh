@@ -7,6 +7,12 @@ C=$G/configs/b.1
 A=$G/functions/acm.gs0
 FFS=/dev/usb-ffs/adb
 
+# Keep the diagnostic link alive through screen blanking on temporary boots.
+if grep -Eq '(^| )liquid_rescue[.]rescue_seconds=[1-9][0-9]*( |$)' /proc/cmdline &&
+        [ -w /sys/power/wake_lock ]; then
+    echo 'liquid_usb_trial 900000000000' > /sys/power/wake_lock && log_usb 'window=900'
+fi
+
 i=0
 while [ "$i" -lt 20 ]; do
     UDC=$(ls /sys/class/udc 2>/dev/null | head -n 1)
@@ -53,6 +59,13 @@ bind_usb() {
     echo "$UDC" > "$G/UDC" && [ "$(cat "$G/UDC")" = "$UDC" ]
 }
 acm_only() {
+    endpoints=none
+    for ep in ep0 ep1 ep2; do
+        [ ! -e "$FFS/$ep" ] || endpoints="$ep"
+    done
+    binary=missing
+    [ ! -x /apex/com.android.adbd/bin/adbd ] || binary=present
+    log_usb "binary=$binary last_ep=$endpoints console=$(getprop init.svc.console)"
     log_usb "fallback=$1 adbd=$(getprop init.svc.adbd) ready=$(getprop sys.usb.ffs.ready)"
     if [ -n "$(cat "$G/UDC")" ]; then
         echo '' > "$G/UDC" || fatal fallback_unbind
@@ -68,6 +81,8 @@ grep -q ' /dev/usb-ffs/adb functionfs ' /proc/mounts ||
     mount -t functionfs -o uid=2000,gid=2000,rmode=0770,fmode=0660 adb "$FFS" || acm_only mount
 [ -e "$FFS/ep0" ] || acm_only ep0
 setprop sys.usb.configfs 1 || acm_only configfs_prop
+# Start only after ep0 exists. init.usb.configfs.rc also starts adbd on adb.
+setprop sys.usb.config adb || acm_only config_prop
 setprop ctl.start adbd || acm_only start
 i=0
 while [ "$(getprop sys.usb.ffs.ready)" != 1 ]; do
@@ -77,6 +92,5 @@ while [ "$(getprop sys.usb.ffs.ready)" != 1 ]; do
 done
 ln -s "$G/functions/ffs.adb" "$C/f2" || acm_only link_adb
 bind_usb adb_acm || acm_only bind_adb
-setprop sys.usb.config adb
 setprop sys.usb.state adb
 log_usb "bound=adb_acm udc=$UDC ready=1"
