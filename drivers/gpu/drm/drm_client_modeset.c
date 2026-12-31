@@ -1250,6 +1250,12 @@ int drm_client_modeset_dpms(struct drm_client_dev *client, int mode)
 	struct drm_device *dev = client->dev;
 	int ret = 0;
 
+	/* LIQUID embedded eDP fails retraining after rail power cuts; keep link active. */
+	if (client->scale_to_fit && mode != DRM_MODE_DPMS_ON) {
+		drm_info(dev, "scaled fbdev: ignoring dpms=%d to keep link trained\n", mode);
+		return 0;
+	}
+
 	if (!drm_master_internal_acquire(dev))
 		return -EBUSY;
 

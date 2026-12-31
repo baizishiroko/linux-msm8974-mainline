@@ -286,15 +286,18 @@ static int sys_off_rescue_cb(struct sys_off_data *data)
 {
 	u32 reason = REASON_FASTBOOT;
 
-	if (persistent)
-		return NOTIFY_DONE;
-
-	if (data && data->cmd) {
-		if (!strncmp(data->cmd, "bootloader", 10) ||
-		    !strncmp(data->cmd, "fastboot", 8))
-			reason = REASON_FASTBOOT;
-		else if (!strncmp(data->cmd, "recovery", 8))
-			reason = 0x77665502U;
+	if (persistent) {
+		if (data && data->cmd) {
+			if (!strncmp(data->cmd, "bootloader", 10) ||
+			    !strncmp(data->cmd, "fastboot", 8))
+				reason = REASON_FASTBOOT;
+			else if (!strncmp(data->cmd, "recovery", 8))
+				reason = 0x77665502U;
+			else
+				reason = 0; /* normal restart */
+		} else {
+			reason = 0; /* normal restart */
+		}
 	}
 	hard_reset_hw(reason);
 }
@@ -458,8 +461,6 @@ static int scm_atomic1(u32 svc, u32 cmd, u32 a1)
 
 static int __init rescue_early_init(void)
 {
-	if (persistent)
-		return 0;
 	u32 wdt_sts = 0;
 	int scm_rc;
 
@@ -492,6 +493,16 @@ static int __init rescue_early_init(void)
 		wdt_sts = readl(wdt_va + 0x0c);
 	}
 
+	if (persistent) {
+		if (wdt_va) {
+			writel(0, wdt_va + 0x08);
+			wmb();
+		}
+		clear_dload_set_reason(0);
+		pr_emerg("LQRESCUE: persistent daily mode: normal reason=0, WDT off\n");
+		return 0;
+	}
+
 	if (lqlog_va) {
 		memcpy_toio(lqlog_va, "LQKMSG61", 8);
 		writel(0, lqlog_va + 8);
@@ -505,12 +516,14 @@ early_initcall(rescue_early_init);
 
 static int __init rescue_late_init(void)
 {
-	if (persistent)
+	if (!of_machine_is_compatible("qcom,msm8974-liquid"))
 		return 0;
-	if (!of_machine_is_compatible("qcom,msm8974-liquid-bringup"))
+	if (persistent) {
+		register_sys_off_handler(SYS_OFF_MODE_RESTART, 200, sys_off_rescue_cb, NULL);
+		pr_emerg("LQRESCUE: persistent mode sys_off handler only\n");
 		return 0;
+	}
 
-	/* Hand SPMI arbiter exclusively to the kernel's SPMI driver from now on. */
 	spmi_linux_owned = true;
 	register_sys_off_handler(SYS_OFF_MODE_RESTART, 200, sys_off_rescue_cb, NULL);
 	atomic_notifier_chain_register(&panic_notifier_list, &panic_rescue_nb);
@@ -522,7 +535,6 @@ static int __init rescue_late_init(void)
 			pr_warn("LQRESCUE: sysfs_create_group failed: %d\n", ret);
 	}
 	kthread_run(rescue_kthread, NULL, "lq-rescue");
-	pr_emerg("LQRESCUE: late init ok, kthread petting HW wdt, timeout=%ds\n", rescue_seconds);
 	return 0;
 }
 late_initcall(rescue_late_init);
