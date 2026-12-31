@@ -6,6 +6,8 @@
  * Copyright (c) 2014 The Linux Foundation. All rights reserved.
  */
 
+#include <linux/of.h>
+
 #include "a3xx_gpu.h"
 
 #define A3XX_INT0_MASK \
@@ -496,6 +498,17 @@ static struct msm_gpu_state *a3xx_gpu_state_get(struct msm_gpu *gpu)
 
 	if (!state)
 		return ERR_PTR(-ENOMEM);
+
+	if (IS_ENABLED(CONFIG_MSM8974_LIQUID_BRINGUP) &&
+	    of_machine_is_compatible("qcom,msm8974-liquid-bringup"))
+		drm_info(gpu->dev,
+				     "A330 snapshot status=%08x irq=%08x rptr=%x wptr=%x ib1sz=%x scratch2=%x\n",
+				     gpu_read(gpu, REG_A3XX_RBBM_STATUS),
+				     gpu_read(gpu, REG_A3XX_RBBM_INT_0_STATUS),
+				     gpu_read(gpu, REG_AXXX_CP_RB_RPTR),
+				     gpu_read(gpu, REG_AXXX_CP_RB_WPTR),
+				     gpu_read(gpu, REG_AXXX_CP_IB1_BUFSZ),
+				     gpu_read(gpu, REG_AXXX_CP_SCRATCH_REG2));
 
 	adreno_gpu_state_get(gpu, state);
 
