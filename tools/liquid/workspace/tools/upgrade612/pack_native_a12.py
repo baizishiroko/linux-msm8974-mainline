@@ -46,9 +46,9 @@ def main():
                         help="build a flashed boot partition image without rescue resets")
     args = parser.parse_args()
     if args.daily_boot:
-        require(not args.r28_baseline and not args.serial_console,
-                "daily boot uses ADB+ACM and its own 640x360 baseline")
-        args.adb_acm = True
+        require(not args.r28_baseline,
+                "daily boot uses its own 640x360 baseline")
+        args.adb_acm = not args.serial_console
         args.maxcpus = 4
         args.rescue_seconds = 0
         args.adreno_trial = True
