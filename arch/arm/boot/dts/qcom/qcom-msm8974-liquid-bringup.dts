@@ -154,7 +154,8 @@
 		compatible = "atmel,maxtouch";
 		reg = <0x4a>;
 		interrupt-parent = <&tlmm>;
-		interrupts = <61 IRQ_TYPE_EDGE_FALLING>;
+		/* CHG stays low while unread T5 messages remain. */
+		interrupts = <61 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&tlmm 60 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&touch_irq_default>;
@@ -172,7 +173,7 @@
 
 	/* The LIQUID pack uses a TI BQ28400 with the standard SBS map. */
 	battery@b {
-		compatible = "sbs,sbs-battery";
+		compatible = "ti,bq28400", "sbs,sbs-battery";
 		reg = <0x0b>;
 		sbs,i2c-retry-count = <2>;
 	};
