@@ -468,6 +468,9 @@ static irqreturn_t arm_smmu_context_fault(int irq, void *dev)
 
 	if (ret == -ENOSYS && __ratelimit(&rs))
 		arm_smmu_print_context_fault_info(smmu, idx, &cfi);
+	else if (smmu->liquid_gpu)
+		dev_warn_ratelimited(smmu->dev, "A330 fault fsr=%x fsynr=%x sid=%x\n",
+				     cfi.fsr, cfi.fsynr, cfi.cbfrsynra);
 
 	arm_smmu_cb_write(smmu, idx, ARM_SMMU_CB_FSR, cfi.fsr);
 	return IRQ_HANDLED;
@@ -600,7 +603,14 @@ void arm_smmu_write_context_bank(struct arm_smmu_device *smmu, int idx)
 	 * Use the weakest shareability/memory types, so they are
 	 * overridden by the ttbcr/pte.
 	 */
-	if (stage1) {
+	if (stage1 && smmu->liquid_gpu) {
+		/* Match the LIQUID HLOS VMID and non-secure fault route. */
+		reg &= ~ARM_SMMU_CBAR_IRPTNDX;
+		reg |= FIELD_PREP(ARM_SMMU_CBAR_IRPTNDX, 1) |
+		       FIELD_PREP(ARM_SMMU_CBAR_VMID, 3) |
+		       FIELD_PREP(ARM_SMMU_CBAR_S1_BPSHCFG, 2) |
+		       FIELD_PREP(ARM_SMMU_CBAR_S1_MEMATTR, 0xa);
+	} else if (stage1) {
 		reg |= FIELD_PREP(ARM_SMMU_CBAR_S1_BPSHCFG,
 				  ARM_SMMU_CBAR_S1_BPSHCFG_NSH) |
 		       FIELD_PREP(ARM_SMMU_CBAR_S1_MEMATTR,
@@ -641,6 +651,19 @@ void arm_smmu_write_context_bank(struct arm_smmu_device *smmu, int idx)
 	/* SCTLR */
 	reg = ARM_SMMU_SCTLR_CFIE | ARM_SMMU_SCTLR_CFRE | ARM_SMMU_SCTLR_AFE |
 	      ARM_SMMU_SCTLR_TRE | ARM_SMMU_SCTLR_M;
+	if (stage1 && smmu->liquid_gpu && cfg->fmt == ARM_SMMU_CTX_FMT_AARCH32_S) {
+		/*
+		 * LIQUID uses classic AP[2:0] permissions. Its short descriptor
+		 * walker raises AFF on valid second-level mappings in AFE mode.
+		 * ARMv7s sets AP0 on every leaf, preserving the same AP[2:1]
+		 * read-only and privilege restrictions in classic mode.
+		 */
+		reg &= ~ARM_SMMU_SCTLR_AFE;
+		/* Route cacheable requests through the Krait L2 slave port. */
+		arm_smmu_cb_write(smmu, idx, ARM_SMMU_CB_ACTLR,
+				  arm_smmu_cb_read(smmu, idx, ARM_SMMU_CB_ACTLR) |
+				  GENMASK(30, 28));
+	}
 	if (stage1)
 		reg |= ARM_SMMU_SCTLR_S1_ASIDPNE;
 	if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
@@ -965,7 +988,15 @@ static void arm_smmu_write_s2cr(struct arm_smmu_device *smmu, int idx)
 	if (smmu->features & ARM_SMMU_FEAT_EXIDS && smmu->smrs &&
 	    smmu->smrs[idx].valid)
 		reg |= ARM_SMMU_S2CR_EXIDVALID;
+	/* Both A330 streams issue non-secure, translated transactions. */
+	if (smmu->liquid_gpu && s2cr->type == S2CR_TYPE_TRANS)
+		reg |= FIELD_PREP(ARM_SMMU_S2CR_NSCFG, 3) |
+		       FIELD_PREP(ARM_SMMU_S2CR_MEMATTR, 0xa);
+
 	arm_smmu_gr0_write(smmu, ARM_SMMU_GR0_S2CR(idx), reg);
+	if (smmu->liquid_gpu && s2cr->type == S2CR_TYPE_TRANS &&
+	    arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_S2CR(idx)) != reg)
+		dev_warn_once(smmu->dev, "A330 stream attributes rejected\n");
 }
 
 static void arm_smmu_write_sme(struct arm_smmu_device *smmu, int idx)
@@ -1662,6 +1693,24 @@ static struct iommu_ops arm_smmu_ops = {
 	}
 };
 
+/* Implementation registers from the LIQUID v2 kgsl_iommu board data. */
+static void liquid_gpu_restore_bfb(struct arm_smmu_device *smmu)
+{
+	static const struct {
+		u16 offset;
+		u16 value;
+	} settings[] = {
+		{ 0x204c, 0x03 }, { 0x2050, 0x00 }, { 0x2514, 0x04 },
+		{ 0x2540, 0x10 }, { 0x256c, 0x00 }, { 0x20ac, 0x00 },
+		{ 0x215c, 0x00 }, { 0x220c, 0x20 }, { 0x2314, 0x00 },
+		{ 0x2394, 0x01 }, { 0x2414, 0x81 }, { 0x2008, 0x00 },
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(settings); i++)
+		arm_smmu_gr0_write(smmu, settings[i].offset, settings[i].value);
+}
+
 static void arm_smmu_device_reset(struct arm_smmu_device *smmu)
 {
 	int i;
@@ -1677,6 +1726,9 @@ static void arm_smmu_device_reset(struct arm_smmu_device *smmu)
 	 */
 	for (i = 0; i < smmu->num_mapping_groups; ++i)
 		arm_smmu_write_sme(smmu, i);
+
+	if (smmu->liquid_gpu)
+		liquid_gpu_restore_bfb(smmu);
 
 	/* Make sure all context banks are disabled and clear CB_FSR  */
 	for (i = 0; i < smmu->num_context_banks; ++i) {
@@ -1867,6 +1919,7 @@ static int arm_smmu_device_cfg_probe(struct arm_smmu_device *smmu)
 	    FIELD_GET(ARM_SMMU_ID1_NUMCB, id) == 3 &&
 	    of_machine_is_compatible("qcom,msm8974-liquid-bringup")) {
 		size = 8;
+		smmu->liquid_gpu = true;
 		dev_info(smmu->dev, "LIQUID GPU context banks at offset 0x8000\n");
 	}
 
