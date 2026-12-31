@@ -77,6 +77,89 @@ static int replace_existing(const char *dst, const char *src)
     return 0;
 }
 
+/* Only the known ARM32 trial module can be exchanged in either direction. */
+#define GRALLOC_SIZE 13064
+#define GRALLOC_PREV "/lq_gralloc_prev"
+
+static int read_gralloc(const char *name, unsigned char *data)
+{
+    struct stat st;
+    int fd = open(name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+        return -1;
+    int ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size == GRALLOC_SIZE &&
+             read(fd, data, GRALLOC_SIZE) == GRALLOC_SIZE;
+    close(fd);
+    return ok ? 0 : -1;
+}
+
+static int same_gralloc(const char *a, const char *b)
+{
+    unsigned char left[GRALLOC_SIZE], right[GRALLOC_SIZE];
+
+    return !read_gralloc(a, left) && !read_gralloc(b, right) &&
+           !memcmp(left, right, sizeof(left));
+}
+
+/* Only install LIQUID trial sidecars. Never replace stock EGL or gralloc. */
+static int install_mesa(const char *rel, const char *src, const char *dst)
+{
+    static const char *const files[] = {
+        "vendor/lib/libglapi.so",
+        "vendor/lib/libgallium_dri.so",
+        "vendor/lib/liblqdma.so",
+        "vendor/lib/hw/gralloc.lq.so",
+        "vendor/lib/egl/libEGL_lq.so",
+        "vendor/lib/egl/libGLESv1_CM_lq.so",
+        "vendor/lib/egl/libGLESv2_lq.so",
+        "vendor/etc/init/liquid-mesa.rc",
+    };
+    char stage[32], tmp[800];
+    struct stat st;
+    size_t i;
+    int fd, rc;
+    int update = !access(GRALLOC_PREV, F_OK);
+
+    for (i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+        if (!strcmp(rel, files[i]))
+            break;
+    if (i == sizeof(files) / sizeof(files[0]))
+        return -1;
+    snprintf(stage, sizeof(stage), "/lqstg_%zu", i);
+    if (strcmp(src, stage) || lstat(src, &st) || !S_ISREG(st.st_mode) ||
+        st.st_size <= 0 || st.st_size > 16 * 1024 * 1024)
+        return -2;
+    if (update) {
+        if (strcmp(rel, "vendor/lib/hw/gralloc.lq.so"))
+            return -4;
+        if (same_gralloc(dst, src))
+            return 0;
+        if (!same_gralloc(dst, GRALLOC_PREV))
+            return -5;
+    }
+    snprintf(tmp, sizeof(tmp), "%s.tmp.XXXXXX", dst);
+    fd = mkstemp(tmp);
+    if (fd < 0)
+        return -3;
+    rc = fchmod(fd, 0644);
+    close(fd);
+    if (!rc)
+        rc = replace_existing(tmp, src);
+    if (!rc && update) {
+        int dir = open("/dev/lqsystem/vendor/lib/hw", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        if (dir < 0 || !same_gralloc(tmp, src) || !same_gralloc(dst, GRALLOC_PREV) ||
+            rename(tmp, dst) || fsync(dir) || !same_gralloc(dst, src))
+            rc = -6;
+        if (dir >= 0)
+            close(dir);
+    } else if (!rc) {
+        /* Initial installation must refuse existing destinations. */
+        rc = link(tmp, dst);
+    }
+    unlink(tmp);
+    return rc;
+}
+
 static void apply_p12_patch(const char *list)
 {
     char line[1024], report[8192];
@@ -91,6 +174,7 @@ static void apply_p12_patch(const char *list)
         write_result("P12_PATCH_FAIL platform\n");
         return;
     }
+    int mesa = !strcmp(list, "/lq_patch.list") && !access("/lq_mesa", F_OK);
     int fd = open(list, O_RDONLY | O_NOFOLLOW);
     if (fd < 0)
         return;
@@ -123,7 +207,7 @@ static void apply_p12_patch(const char *list)
             char rel[512], stg[512];
             if (sscanf(line, "%511s %511s", rel, stg) != 2) continue;
             if (rel[0] == '/' || strstr(rel, "..")) continue;
-            if (strncmp(rel, "vendor/etc/", 11) != 0 &&
+            if (!mesa && strncmp(rel, "vendor/etc/", 11) != 0 &&
                 strncmp(rel, "system/etc/init/", 16) != 0 &&
                 strcmp(rel, "system/etc/vintf/compatibility_matrix.6.xml") != 0 &&
                 strcmp(rel, "vendor/build.prop") != 0 &&
@@ -131,7 +215,9 @@ static void apply_p12_patch(const char *list)
                 continue;
             char dst[768];
             snprintf(dst, sizeof(dst), "/dev/lqsystem/%s", rel);
-            int rc = replace_existing(dst, stg);
+            /* Init action is last: never activate a partial installation. */
+            int rc = mesa ? (fail ? -1 : install_mesa(rel, stg, dst)) :
+                     replace_existing(dst, stg);
             if (rc == 0) ok++; else fail++;
             roff += (size_t)snprintf(report + roff, sizeof(report) - roff, "%s rc=%d\n", rel, rc);
         }

@@ -29,8 +29,13 @@ def main():
                         help="warm reset delay for a temporary trial, 0 for persistent boot")
     parser.add_argument("--maxcpus", type=int, default=1,
                         choices=(1, 2, 3, 4), help="maximum online CPUs")
-    parser.add_argument("--serial-console", action="store_true",
-                        help="keep the LIQUID serial gadget active after Android starts")
+    usb = parser.add_mutually_exclusive_group()
+    usb.add_argument("--serial-console", action="store_true",
+                     help="keep the LIQUID serial gadget active after Android starts")
+    usb.add_argument("--adb-acm", action="store_true",
+                     help="let Android bind FunctionFS ADB and ACM together on the UDC")
+    parser.add_argument("--mesa-trial", action="store_true",
+                        help="activate LIQUID Mesa sidecars for this boot only")
     parser.add_argument("--adreno-trial", action="store_true",
                         help="opt into experimental LIQUID A330 and SMMU probing")
     parser.add_argument("--fb-divisor", type=int, choices=(1, 2, 3), default=1,
@@ -57,11 +62,20 @@ def main():
     require(qcdt.read_bytes().startswith(b"QCDT"), "invalid QCDT")
 
     serial = "androidboot.liquid_serial=1 " if args.serial_console else ""
+    if args.adb_acm:
+        for flag in ("CONFIG_USB_CONFIGFS_ACM=y", "CONFIG_USB_CONFIGFS_F_FS=y"):
+            require(flag in config, f"missing {flag}")
+        # Let configfs allocate ttyGS0. Unbinding a live g_serial console can
+        # block while init still has the port open.
+        serial = "g_serial.enable=0 "
     display = ""
     if "CONFIG_DRM_MSM_MDP5=y" in config:
         # Double buffering triggers RenderEngine faults with A12's default
         # gralloc. Use the single-buffer copy path without a VT cursor.
-        display = "msm.vram=64m vt.global_cursor_default=0 consoleblank=0 "
+        # MDP5 has no display IOMMU on LIQUID. Its VRAM pool backs all
+        # GEM allocations, including FD330 tiles and Android DMA buffers.
+        vram = 160 if args.mesa_trial else 64
+        display = f"msm.vram={vram}m vt.global_cursor_default=0 "
     if args.adreno_trial:
         require(display and "CONFIG_ARM_SMMU=y" in config, "A330 requires MDP5 and SMMU")
         display += "firmware_class.path=/vendor/firmware "
@@ -70,10 +84,15 @@ def main():
                 "scaled fbdev requires single-buffer MDP5")
         display += f"msm.liquid_fb_div={args.fb_divisor} "
     verbose = "ignore_loglevel " if args.fb_divisor == 1 else ""
+    cpu_idle = "cpuidle.off=1 "
+    if args.mesa_trial:
+        require(args.adreno_trial and "CONFIG_CPU_IDLE=y" not in config,
+                "Mesa requires Adreno and the bringup kernel without CPU idle")
+        cpu_idle = "androidboot.lqgpu=1 "
     cmdline = (
         f"{serial}{display}"
         "console=lqram console=ttyGS0 root=/dev/mmcblk0p12 rootfstype=ext4 "
-        f"rootwait ro rootflags=noload init=/init maxcpus={args.maxcpus} cpuidle.off=1 "
+        f"rootwait ro rootflags=noload init=/init maxcpus={args.maxcpus} {cpu_idle}"
         "clk_ignore_unused regulator_ignore_unused reboot=w panic=10 "
         f"{verbose}androidboot.hardware=qcom androidboot.selinux=permissive "
         'enforcing=0 printk.devkmsg=on '
