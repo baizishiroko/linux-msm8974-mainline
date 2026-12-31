@@ -40,7 +40,12 @@ def main():
                         help="opt into experimental LIQUID A330 and SMMU probing")
     parser.add_argument("--fb-divisor", type=int, choices=(1, 2, 3), default=1,
                         help="scale fbdev with MDP5 on the 1080p LIQUID panel")
+    parser.add_argument("--r28-baseline", action="store_true",
+                        help="reproduce the 640x360 Mesa trial with 64 MiB and no VT blanking")
     args = parser.parse_args()
+    if args.r28_baseline:
+        require(args.mesa_trial and args.fb_divisor == 3 and args.rescue_seconds > 0,
+                "r28 baseline requires a temporary 640x360 Mesa trial")
     require(0 <= args.rescue_seconds <= 600, "invalid rescue timeout")
     require(re.fullmatch(r"[a-z0-9_-]{1,24}", args.tag) is not None, "invalid tag")
     boot = args.build / "arch/arm/boot"
@@ -74,8 +79,10 @@ def main():
         # gralloc. Use the single-buffer copy path without a VT cursor.
         # MDP5 has no display IOMMU on LIQUID. Its VRAM pool backs all
         # GEM allocations, including FD330 tiles and Android DMA buffers.
-        vram = 160 if args.mesa_trial else 64
+        vram = 160 if args.mesa_trial and not args.r28_baseline else 64
         display = f"msm.vram={vram}m vt.global_cursor_default=0 "
+        if args.r28_baseline:
+            display += "consoleblank=0 "
     if args.adreno_trial:
         require(display and "CONFIG_ARM_SMMU=y" in config, "A330 requires MDP5 and SMMU")
         display += "firmware_class.path=/vendor/firmware "
