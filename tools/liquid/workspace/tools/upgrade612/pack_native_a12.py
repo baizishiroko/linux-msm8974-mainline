@@ -42,8 +42,19 @@ def main():
                         help="scale fbdev with MDP5 on the 1080p LIQUID panel")
     parser.add_argument("--r28-baseline", action="store_true",
                         help="reproduce the 640x360 Mesa trial with 64 MiB and no VT blanking")
+    parser.add_argument("--daily-boot", action="store_true",
+                        help="build a flashed boot partition image without rescue resets")
     args = parser.parse_args()
-    if args.r28_baseline:
+    if args.daily_boot:
+        require(not args.r28_baseline and not args.adb_acm,
+                "daily boot uses the stable serial console and its own baseline")
+        args.maxcpus = 4
+        args.rescue_seconds = 0
+        args.adreno_trial = True
+        args.mesa_trial = True
+        args.fb_divisor = 3
+        args.r28_baseline = True
+    if args.r28_baseline and not args.daily_boot:
         require(args.mesa_trial and args.fb_divisor == 3 and args.rescue_seconds > 0,
                 "r28 baseline requires a temporary 640x360 Mesa trial")
     require(0 <= args.rescue_seconds <= 600, "invalid rescue timeout")
@@ -96,16 +107,19 @@ def main():
         require(args.adreno_trial and "CONFIG_CPU_IDLE=y" not in config,
                 "Mesa requires Adreno and the bringup kernel without CPU idle")
         cpu_idle = "androidboot.lqgpu=1 "
+    panic_arg = "panic=0 " if args.daily_boot else "panic=10 "
+    rescue_arg = (
+        "liquid_rescue.persistent=1 liquid_rescue.rescue_seconds=0 "
+        if args.daily_boot else
+        f"liquid_rescue.rescue_seconds={args.rescue_seconds} liquid_rescue.rescue_usb_poke=1 "
+    )
     cmdline = (
         f"{serial}{display}"
         "console=lqram console=ttyGS0 root=/dev/mmcblk0p12 rootfstype=ext4 "
         f"rootwait ro rootflags=noload init=/init maxcpus={args.maxcpus} {cpu_idle}"
-        "clk_ignore_unused regulator_ignore_unused reboot=w panic=10 "
+        f"clk_ignore_unused regulator_ignore_unused reboot=w {panic_arg}"
         f"{verbose}androidboot.hardware=qcom androidboot.selinux=permissive "
-        'enforcing=0 printk.devkmsg=on '
-        f'liquid_rescue.rescue_seconds={args.rescue_seconds} '
-        'liquid_rescue.rescue_usb_poke=1 '
-        f"liquid.build={args.tag}"
+        "enforcing=0 printk.devkmsg=on " + rescue_arg + f"liquid.build={args.tag}"
     )
     require(len(cmdline.encode("ascii")) < 512, "boot command line too long")
 

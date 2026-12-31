@@ -62,6 +62,9 @@ static int scm_atomic1(u32 svc, u32 cmd, u32 a1);
 
 static int rescue_seconds = 120;
 static int rescue_usb_poke;
+static bool persistent;
+module_param(persistent, bool, 0444);
+MODULE_PARM_DESC(persistent, "bypass rescue watchdog and reboot overrides for flashed boot images");
 module_param(rescue_usb_poke, int, 0644);
 module_param(rescue_seconds, int, 0644);
 
@@ -283,6 +286,9 @@ static int sys_off_rescue_cb(struct sys_off_data *data)
 {
 	u32 reason = REASON_FASTBOOT;
 
+	if (persistent)
+		return NOTIFY_DONE;
+
 	if (data && data->cmd) {
 		if (!strncmp(data->cmd, "bootloader", 10) ||
 		    !strncmp(data->cmd, "fastboot", 8))
@@ -295,6 +301,8 @@ static int sys_off_rescue_cb(struct sys_off_data *data)
 
 static int panic_rescue_notify(struct notifier_block *nb, unsigned long action, void *data)
 {
+	if (persistent)
+		return NOTIFY_DONE;
 	pr_emerg("LQRESCUE: panic notifier invoked\n");
 	hard_reset_hw(REASON_FASTBOOT);
 }
@@ -450,6 +458,8 @@ static int scm_atomic1(u32 svc, u32 cmd, u32 a1)
 
 static int __init rescue_early_init(void)
 {
+	if (persistent)
+		return 0;
 	u32 wdt_sts = 0;
 	int scm_rc;
 
@@ -495,6 +505,8 @@ early_initcall(rescue_early_init);
 
 static int __init rescue_late_init(void)
 {
+	if (persistent)
+		return 0;
 	if (!of_machine_is_compatible("qcom,msm8974-liquid-bringup"))
 		return 0;
 

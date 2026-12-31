@@ -81,6 +81,16 @@ grep -q ' /dev/usb-ffs/adb functionfs ' /proc/mounts ||
     mount -t functionfs -o uid=2000,gid=2000,rmode=0770,fmode=0660 adb "$FFS" || acm_only mount
 [ -e "$FFS/ep0" ] || acm_only ep0
 setprop sys.usb.configfs 1 || acm_only configfs_prop
+if [ "$(getprop init.svc.adbd)" = "running" ]; then
+    setprop ctl.stop adbd || acm_only stop_adbd
+    j=0
+    while [ "$(getprop init.svc.adbd)" != "stopped" ]; do
+        [ "$j" -lt 10 ] || acm_only stop_timeout
+        j=$((j + 1))
+        sleep 1
+    done
+fi
+setprop sys.usb.ffs.ready 0
 # Start only after ep0 exists. init.usb.configfs.rc also starts adbd on adb.
 setprop sys.usb.config adb || acm_only config_prop
 setprop ctl.start adbd || acm_only start

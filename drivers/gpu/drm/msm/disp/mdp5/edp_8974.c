@@ -309,32 +309,52 @@ static void edp_setup_link(struct liquid_edp *edp)
 	writel(1, base + 0x304);
 }
 
+static void edp_link_off(struct liquid_edp *edp)
+{
+	writel(0, edp->base + EDP_STATE_CTRL);
+	writel(0, edp->base + EDP_MAINLINK_CTRL);
+	gpiod_set_value_cansleep(edp->enable, 0);
+	clk_bulk_disable_unprepare(ARRAY_SIZE(edp->clocks), edp->clocks);
+	writel(0, edp->base + EDP_AUX_CTRL);
+	writel(0, edp->base + EDP_PLL_CTRL);
+	writel(0xc0, edp->base + EDP_PHY_PD);
+	regulator_disable(edp->vdda);
+	pm_runtime_put(edp->dev->parent);
+	edp->powered = false;
+	edp->trained = false;
+}
+
 static void edp_pre_enable(struct drm_bridge *bridge)
 {
 	struct liquid_edp *edp = to_edp(bridge);
 	struct device *dev = edp->dev;
 	int ret, i;
 
-	dev_info(dev, "eDP pre-enable\n");
+	/* Panel stayed powered and trained across DPMS; MDP5 restores video timing. */
+	if (edp->powered && edp->trained) {
+		dev_info(dev, "eDP resume: link retained\n");
+		return;
+	}
+
+	dev_info(dev, "eDP cold pre-enable\n");
 	ret = pm_runtime_resume_and_get(dev->parent);
 	if (ret < 0)
 		goto fail;
 	ret = regulator_enable(edp->vdda);
 	if (ret)
 		goto put_pm;
+	ret = clk_bulk_prepare_enable(ARRAY_SIZE(edp->clocks), edp->clocks);
+	if (ret)
+		goto vdda_off;
+	gpiod_set_value_cansleep(edp->enable, 1);
+	msleep(100);
 	ret = edp_pll_start(edp);
 	if (ret) {
 		dev_err(dev, "PLL failed to lock\n");
 		goto power_off;
 	}
-	ret = clk_bulk_prepare_enable(ARRAY_SIZE(edp->clocks), edp->clocks);
-	if (ret)
-		goto power_off;
 	edp->powered = true;
 	for (i = 0; i < 3; i++) {
-		/* A warm boot can leave the source stuck in the idle pattern.
-		 * Reset the main link before retrying the sink's DPCD sequence.
-		 */
 		if (i) {
 			writel(0, edp->base + EDP_STATE_CTRL);
 			writel(2, edp->base + EDP_MAINLINK_CTRL);
@@ -351,11 +371,14 @@ static void edp_pre_enable(struct drm_bridge *bridge)
 	}
 	dev_err(dev, "link training failed: %d, ready=%#x aux=%#x\n", ret,
 		readl(edp->base + EDP_READY), readl(edp->base + 0x324));
+	edp_link_off(edp);
 	return;
 
 power_off:
+	clk_bulk_disable_unprepare(ARRAY_SIZE(edp->clocks), edp->clocks);
 	writel(0, edp->base + EDP_PLL_CTRL);
 	writel(0xc0, edp->base + EDP_PHY_PD);
+vdda_off:
 	regulator_disable(edp->vdda);
 put_pm:
 	pm_runtime_put(dev->parent);
@@ -384,7 +407,6 @@ static void edp_disable(struct drm_bridge *bridge)
 		 edp->trained, edp->powered);
 	if (edp->trained)
 		backlight_disable(edp->backlight);
-	edp->trained = false;
 }
 
 static void edp_post_disable(struct drm_bridge *bridge)
@@ -393,16 +415,7 @@ static void edp_post_disable(struct drm_bridge *bridge)
 
 	if (!edp->powered)
 		return;
-	writel(0, edp->base + EDP_STATE_CTRL);
-	writel(0, edp->base + EDP_MAINLINK_CTRL);
-	gpiod_set_value_cansleep(edp->enable, 0);
-	clk_bulk_disable_unprepare(ARRAY_SIZE(edp->clocks), edp->clocks);
-	writel(0, edp->base + EDP_AUX_CTRL);
-	writel(0, edp->base + EDP_PLL_CTRL);
-	writel(0xc0, edp->base + EDP_PHY_PD);
-	regulator_disable(edp->vdda);
-	pm_runtime_put(edp->dev->parent);
-	edp->powered = false;
+	/* Keep mainlink registers, clocks, GPIO and training untouched; MDP5 gates timing. */
 }
 
 static int edp_get_modes(struct drm_bridge *bridge, struct drm_connector *connector)
