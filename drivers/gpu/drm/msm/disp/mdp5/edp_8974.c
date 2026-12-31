@@ -315,6 +315,7 @@ static void edp_pre_enable(struct drm_bridge *bridge)
 	struct device *dev = edp->dev;
 	int ret, i;
 
+	dev_info(dev, "eDP pre-enable\n");
 	ret = pm_runtime_resume_and_get(dev->parent);
 	if (ret < 0)
 		goto fail;
@@ -379,6 +380,8 @@ static void edp_disable(struct drm_bridge *bridge)
 {
 	struct liquid_edp *edp = to_edp(bridge);
 
+	dev_info(edp->dev, "eDP disable trained=%d powered=%d\n",
+		 edp->trained, edp->powered);
 	if (edp->trained)
 		backlight_disable(edp->backlight);
 	edp->trained = false;

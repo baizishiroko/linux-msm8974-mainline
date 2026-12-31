@@ -237,6 +237,10 @@ __drm_fb_helper_restore_fbdev_mode_unlocked(struct drm_fb_helper *fb_helper,
 		ret = drm_client_modeset_commit(&fb_helper->client);
 	}
 
+	if (fb_helper->client.scale_to_fit)
+		drm_info(fb_helper->dev, "scaled fbdev: restore ret=%d delayed=%d\n",
+			 ret, fb_helper->delayed_hotplug);
+
 	do_delayed = fb_helper->delayed_hotplug;
 	if (do_delayed)
 		fb_helper->delayed_hotplug = false;
@@ -304,10 +308,13 @@ static const struct sysrq_key_op sysrq_drm_fb_helper_restore_op = { };
 static void drm_fb_helper_dpms(struct fb_info *info, int dpms_mode)
 {
 	struct drm_fb_helper *fb_helper = info->par;
+	int ret;
 
 	mutex_lock(&fb_helper->lock);
-	drm_client_modeset_dpms(&fb_helper->client, dpms_mode);
+	ret = drm_client_modeset_dpms(&fb_helper->client, dpms_mode);
 	mutex_unlock(&fb_helper->lock);
+	if (fb_helper->client.scale_to_fit)
+		drm_info(fb_helper->dev, "scaled fbdev: dpms=%d ret=%d\n", dpms_mode, ret);
 }
 
 /**
@@ -1981,7 +1988,15 @@ int drm_fb_helper_hotplug_event(struct drm_fb_helper *fb_helper)
 
 	drm_dbg_kms(fb_helper->dev, "\n");
 
-	drm_client_modeset_probe(&fb_helper->client, fb_helper->fb->width, fb_helper->fb->height);
+	/* A scaled framebuffer is smaller than the panel's only valid mode. */
+	if (fb_helper->client.scale_to_fit) {
+		drm_info(fb_helper->dev, "scaled fbdev: reprobe %ux%u at display limits\n",
+			 fb_helper->fb->width, fb_helper->fb->height);
+		drm_client_modeset_probe(&fb_helper->client, 0, 0);
+	} else {
+		drm_client_modeset_probe(&fb_helper->client, fb_helper->fb->width,
+					 fb_helper->fb->height);
+	}
 	drm_setup_crtcs_fb(fb_helper);
 	mutex_unlock(&fb_helper->lock);
 
