@@ -73,12 +73,27 @@ static int __init lqr_init(void)
 	if (!lqr_base)
 		return -ENOMEM;
 	lqr2_base = ioremap(LQR2_PHYS, LQR2_SIZE);
-	/* Start a new capture; collect the old buffers before booting again. */
-	memset_io(lqr_base, 0, LQR_HDR);
+	/* lqr (ring) starts fresh; lqr2 is a persistent flight recorder that
+	 * APPENDS across warm resets so bootloop logs survive into rescue.
+	 */
 	lqr_pos = 0;
 	if (lqr2_base) {
-		memset_io(lqr2_base, 0, LQR2_HDR);
-		memcpy_toio(lqr2_base, "LQR20002", 8);
+		if (memcmp(lqr2_base, "LQR20002", 8) ||
+		    readl(lqr2_base + 8) >= LQR2_BODY) {
+			memset_io(lqr2_base, 0, LQR2_HDR);
+			lqr2_pos = 0;
+			memcpy_toio(lqr2_base, "LQR20002", 8);
+			writel(0, lqr2_base + 8);
+		} else {
+			lqr2_pos = readl(lqr2_base + 8);
+		}
+		if (lqr2_pos < LQR2_BODY - 128) {
+			const char sep[] = "\n=== LQ BOOT BOUNDARY ===\n";
+			memcpy_toio(lqr2_base + LQR2_HDR + lqr2_pos, sep, sizeof(sep) - 1);
+			lqr2_pos += sizeof(sep) - 1;
+			writel(lqr2_pos, lqr2_base + 8);
+		}
+		wmb();
 	}
 	register_console(&lqr_console);
 	return 0;

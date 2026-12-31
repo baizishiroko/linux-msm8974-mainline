@@ -54,6 +54,7 @@ static void __iomem *lqlog_va;
 
 static atomic_t dying = ATOMIC_INIT(0);
 static struct kmsg_dump_iter lql_iter = { .cur_seq = 0, .next_seq = U64_MAX };
+static int lqlog_start_off;
 static DEFINE_MUTEX(lql_lock);
 
 static int scm_atomic2(u32 svc, u32 cmd, u32 a1, u32 a2);
@@ -95,10 +96,12 @@ static void feed_lqlog(void)
 	int total, n;
 	char tmp[512];
 	size_t len;
-	static int lq_off;
+	static int lq_off = -1;
 
 	if (!lqlog_va)
 		return;
+	if (lq_off < 0)
+		lq_off = lqlog_start_off;
 	if (!mutex_trylock(&lql_lock))
 		return;
 	while (lq_off < LQLOG_MAX - 512) {
@@ -339,8 +342,11 @@ static int __init rescue_early_init(void)
 		wmb();
 	}
 	if (lqlog_va) {
-		memcpy_toio(lqlog_va, "LQKMSG61", 8);
-		writel(0, lqlog_va + 8);
+		int off = readl(lqlog_va + 8);
+		if (memcmp(lqlog_va, "LQKMSG61", 8) || off < 0 || off > LQLOG_MAX - 8192)
+			off = 0;
+		memcpy_toio(lqlog_va + 4096 + off, "\n=== LQ BOOT ===\n", 16);
+		lqlog_start_off = off + 16;
 		wmb();
 	}
 
