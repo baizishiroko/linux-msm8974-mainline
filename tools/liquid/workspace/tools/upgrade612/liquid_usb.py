@@ -15,8 +15,9 @@ def configure_usb(text):
     legacy = (original.startswith('G=/config/usb_gadget/g1\n') and
               'ln -s ../../functions/ffs.adb ' in original)
     composite = (original.startswith('# LIQUID owns g1.') and
-                 'bind_usb adb_acm || acm_only bind_adb' in original and
-                 'liquid_usb_trial' not in original)
+                 ('bind_usb adb_acm || acm_only bind_adb' in original or
+                  'bound=adb_acm udc=$UDC ready=' in original or
+                  'Keep ADB on MI_00' in original))
     if ('androidboot.liquid_serial=1' not in prefix or 'LQ_LEGACY' not in prefix
             or not (legacy or composite)):
         raise ValueError('expected an A12-33 or A12-34 USB script')

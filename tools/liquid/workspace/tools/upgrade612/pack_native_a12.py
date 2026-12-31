@@ -25,7 +25,7 @@ def main():
     parser.add_argument("build", type=Path)
     parser.add_argument("out", type=Path, help="directory containing miniram.gz and qcdt.img")
     parser.add_argument("tag")
-    parser.add_argument("--rescue-seconds", type=int, default=120,
+    parser.add_argument("--rescue-seconds", type=int, default=600,
                         help="warm reset delay for a temporary trial, 0 for persistent boot")
     parser.add_argument("--maxcpus", type=int, default=1,
                         choices=(1, 2, 3, 4), help="maximum online CPUs")
@@ -44,10 +44,10 @@ def main():
                         help="reproduce the 640x360 Mesa trial with 64 MiB and no VT blanking")
     parser.add_argument("--daily-boot", action="store_true",
                         help="build a flashed boot partition image without rescue resets")
+    parser.add_argument("--ramdisk", type=Path,
+                        help="override initramfs path (must be a gzipped cpio with TRAILER!!!)")
     args = parser.parse_args()
     if args.daily_boot:
-        require(not args.r28_baseline,
-                "daily boot uses its own 640x360 baseline")
         args.adb_acm = not args.serial_console
         args.maxcpus = 4
         args.rescue_seconds = 0
@@ -75,9 +75,9 @@ def main():
         require(flag in config, f"missing {flag}")
     release = (args.build / "include/config/kernel.release").read_text().strip()
     require(release.startswith("6.12."), "unexpected kernel release")
-    ramdisk = args.out / "miniram.gz"
+    ramdisk = args.ramdisk if args.ramdisk else args.out / "miniram.gz"
     qcdt = args.out / "qcdt.img"
-    require(b"TRAILER!!!" in gzip.decompress(ramdisk.read_bytes()), "invalid miniram")
+    require(b"TRAILER!!!" in gzip.decompress(ramdisk.read_bytes()), "invalid ramdisk cpio")
     require(qcdt.read_bytes().startswith(b"QCDT"), "invalid QCDT")
 
     serial = "androidboot.liquid_serial=1 " if args.serial_console else ""
@@ -110,17 +110,20 @@ def main():
         require(args.adreno_trial and "CONFIG_CPU_IDLE=y" not in config,
                 "Mesa requires Adreno and the bringup kernel without CPU idle")
         cpu_idle = "androidboot.lqgpu=1 "
-    panic_arg = "panic=0 " if args.daily_boot else "panic=10 "
+    panic_arg = "panic=0 "
     rescue_arg = (
         "liquid_rescue.persistent=1 liquid_rescue.rescue_seconds=0 "
         if args.daily_boot else
         f"liquid_rescue.rescue_seconds={args.rescue_seconds} liquid_rescue.rescue_usb_poke=1 "
     )
+    # Daily ADB boot must NOT use ttyGS0 as printk console (gs_console UAF on UDC
+    # reconfiguration). Serial trials keep console=ttyGS0.
+    con_arg = "console=lqram " if args.adb_acm else "console=lqram console=ttyGS0 "
     cmdline = (
         f"{serial}{display}"
-        "console=lqram console=ttyGS0 root=/dev/mmcblk0p12 rootfstype=ext4 "
+        f"{con_arg}root=/dev/mmcblk0p12 rootfstype=ext4 "
         f"rootwait ro rootflags=noload init=/init maxcpus={args.maxcpus} {cpu_idle}"
-        f"clk_ignore_unused regulator_ignore_unused reboot=w {panic_arg}"
+        f"clk_ignore_unused regulator_ignore_unused {panic_arg}"
         f"{verbose}androidboot.hardware=qcom androidboot.selinux=permissive "
         "enforcing=0 printk.devkmsg=on " + rescue_arg + f"liquid.build={args.tag}"
     )

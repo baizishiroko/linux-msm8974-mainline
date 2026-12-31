@@ -347,6 +347,7 @@ fb_blank(struct fb_info *info, int blank)
 
 	if (blank > FB_BLANK_POWERDOWN)
 		blank = FB_BLANK_POWERDOWN;
+	blank = fb_blank_clamp_liquid(info, blank);
 
 	event.info = info;
 	event.data = &blank;

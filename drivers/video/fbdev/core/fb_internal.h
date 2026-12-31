@@ -4,6 +4,8 @@
 #define _FB_INTERNAL_H
 
 #include <linux/device.h>
+#include <linux/of.h>
+#include <linux/string.h>
 #include <linux/fb.h>
 #include <linux/mutex.h>
 
@@ -82,3 +84,12 @@ static inline void fb_device_destroy(struct fb_info *fb_info)
 #endif
 
 #endif
+
+static inline int fb_blank_clamp_liquid(struct fb_info *info, int blank)
+{
+	if (blank != FB_BLANK_UNBLANK &&
+	    of_machine_is_compatible("qcom,msm8974-liquid") &&
+	    !strcmp(info->fix.id, "msmdrmfb"))
+		return FB_BLANK_UNBLANK;
+	return blank;
+}
