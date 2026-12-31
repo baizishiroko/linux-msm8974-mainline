@@ -4,6 +4,10 @@
  * Author: Rob Clark <robdclark@gmail.com>
  */
 
+#include <linux/of.h>
+#if defined(CONFIG_ARM_DMA_USE_IOMMU) && defined(CONFIG_MSM8974_LIQUID_BRINGUP)
+#include <asm/dma-iommu.h>
+#endif
 #include <linux/adreno-smmu-priv.h>
 #include <linux/io-pgtable.h>
 #include "msm_drv.h"
@@ -443,6 +447,18 @@ struct msm_mmu *msm_iommu_gpu_new(struct device *dev, struct msm_gpu *gpu, unsig
 	struct msm_iommu *iommu;
 	struct msm_mmu *mmu;
 
+#if defined(CONFIG_ARM_DMA_USE_IOMMU) && defined(CONFIG_MSM8974_LIQUID_BRINGUP)
+	/* ARM32 attaches its own DMA domain at probe. Before allocating any
+	 * GPU buffers, hand the device over to the DRM-managed domain.
+	 */
+	if (of_machine_is_compatible("qcom,msm8974-liquid-bringup") &&
+	    to_dma_iommu_mapping(dev)) {
+		struct dma_iommu_mapping *mapping = to_dma_iommu_mapping(dev);
+
+		arm_iommu_detach_device(dev);
+		arm_iommu_release_mapping(mapping);
+	}
+#endif
 	mmu = msm_iommu_new(dev, quirks);
 	if (IS_ERR_OR_NULL(mmu))
 		return mmu;

@@ -2,6 +2,7 @@
 #include "qcom-msm8974-liquid.dts"
 #include <dt-bindings/clock/qcom,gcc-msm8974.h>
 #include <dt-bindings/reset/qcom,gcc-msm8974.h>
+#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 
 / {
 	model = "Qualcomm MSM8974 LIQUID (experimental bring-up)";
@@ -13,6 +14,29 @@
 	memory@0 {
 		device_type = "memory";
 		reg = <0x00000000 0x05d00000>, <0x0ff00000 0x6d100000>;
+	};
+
+	/* The eDP PHY runs at 1.35 GHz with fixed /5 and /2 outputs. */
+	edp_link: edp-link-clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <270000000>;
+	};
+
+	edp_pixel: edp-pixel-clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <675000000>;
+	};
+
+	panel_backlight: backlight {
+		compatible = "pwm-backlight";
+		pwms = <&pm8941_lpg 7 53334>;
+		brightness-levels = <0 16 32 64 96 128 160 192 224 255>;
+		default-brightness-level = <5>;
+		power-supply = <&vreg_vph_pwr>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&backlight_pwm_pin>;
 	};
 
 	chosen {
@@ -112,6 +136,48 @@
 	max-frequency = <100000000>;
 };
 
+&tlmm {
+	touch_irq_default: touch-irq-state {
+		pins = "gpio61";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
+	};
+};
+
+&blsp1_i2c2 {
+	clock-frequency = <100000>;
+	status = "okay";
+
+	touchscreen@4a {
+		compatible = "atmel,maxtouch";
+		reg = <0x4a>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <61 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 60 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_irq_default>;
+		vdda-supply = <&pm8941_l22>;
+		vdd-supply = <&pm8941_s3>;
+	};
+};
+
+&blsp2_i2c5 {
+	/* The BLSP2 BAM is unavailable; use the QUP FIFO for SBS words. */
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
+	clock-frequency = <100000>;
+	status = "okay";
+
+	/* The LIQUID pack uses a TI BQ28400 with the standard SBS map. */
+	battery@b {
+		compatible = "sbs,sbs-battery";
+		reg = <0x0b>;
+		sbs,i2c-retry-count = <2>;
+	};
+};
+
 /* Unused BLSP2 BAM stalls during probe on this LIQUID firmware. */
 &blsp2_dma {
 	status = "disabled";
@@ -142,7 +208,7 @@
 		/delete-property/ vdd_l5_l7-supply;
 		vdd_l6_l12_l14_l15-supply = <&vreg_vph_pwr>;
 		/delete-property/ vdd_l8_l16_l18_l19-supply;
-		/delete-property/ vdd_l9_l10_l17_l22-supply;
+		vdd_l9_l10_l17_l22-supply = <&vreg_vph_pwr>;
 		vdd_l13_l20_l23_l24-supply = <&vreg_vph_pwr>;
 		/delete-property/ vdd_l21-supply;
 		pm8941_s3: s3 {
@@ -162,6 +228,10 @@
 			regulator-max-microvolt = <1800000>;
 			regulator-always-on;
 			regulator-boot-on;
+		};
+		pm8941_l22: l22 {
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
 		};
 		pm8941_l24: l24 {
 			regulator-min-microvolt = <3075000>;
@@ -214,5 +284,92 @@
 &pm8941_1 {
 	regulators {
 		/delete-property/ vin_5vs-supply;
+	};
+};
+
+&pm8941_lpg {
+	qcom,power-source = <1>;
+	status = "okay";
+};
+
+&pm8941_gpios {
+	backlight_pwm_pin: backlight-pwm-state {
+		pins = "gpio36";
+		function = PM8941_GPIO33_36_LPG_DRV_HI;
+		power-source = <PM8941_GPIO_S3>;
+		bias-disable;
+		drive-push-pull;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_HIGH>;
+		output-low;
+	};
+};
+
+&mmcc {
+	clocks = <&xo_board>, <&gcc GCC_MMSS_GPLL0_CLK_SRC>,
+		 <&gcc GPLL0_VOTE>, <&gcc GPLL1_VOTE>,
+		 <&rpmcc RPM_SMD_GFX3D_CLK_SRC>,
+		 <&mdss_dsi0_phy 1>, <&mdss_dsi0_phy 0>,
+		 <&mdss_dsi1_phy 1>, <&mdss_dsi1_phy 0>,
+		 <0>, <&edp_link>, <&edp_pixel>;
+};
+
+/* The stock LIQUID DT routes the GPU's user and privileged streams
+ * through the local v1 SMMU. All context banks share SPI 241.
+ */
+&soc {
+	gpu_iommu: iommu@fdb10000 {
+		status = "disabled";
+		compatible = "arm,smmu-v1";
+		reg = <0xfdb10000 0x10000>;
+		#global-interrupts = <1>;
+		interrupts = <GIC_SPI 38 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 241 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&mmcc OXILICX_AHB_CLK>,
+			 <&mmcc OXILICX_AXI_CLK>,
+			 <&mmcc OXILI_GFX3D_CLK>;
+		clock-names = "iface", "bus", "core";
+		power-domains = <&mmcc OXILICX_GDSC>;
+		#iommu-cells = <1>;
+	};
+};
+
+&gpu {
+	iommus = <&gpu_iommu 0>, <&gpu_iommu 1>;
+	status = "disabled";
+};
+
+&mdss {
+	interconnects = <&mmssnoc MNOC_MAS_MDP_PORT0 &bimc BIMC_SLV_EBI_CH0>;
+	interconnect-names = "mdp0-mem";
+	status = "okay";
+
+	edp@fd923400 {
+		compatible = "qcom,msm8974-liquid-edp";
+		reg = <0xfd923400 0x700>;
+		interrupt-parent = <&mdss>;
+		interrupts = <12>;
+		clocks = <&mmcc MDSS_EDPAUX_CLK>, <&mmcc MDSS_EDPLINK_CLK>,
+			 <&mmcc MDSS_EDPPIXEL_CLK>;
+		clock-names = "aux", "link", "pixel";
+		vdda-supply = <&pm8941_l12>;
+		enable-gpios = <&tlmm 58 GPIO_ACTIVE_HIGH>;
+		backlight = <&panel_backlight>;
+
+		port {
+			edp_in: endpoint {
+				remote-endpoint = <&mdp5_intf0_out>;
+			};
+		};
+	};
+};
+
+&mdp {
+	ports {
+		port@2 {
+			reg = <2>;
+			mdp5_intf0_out: endpoint {
+				remote-endpoint = <&edp_in>;
+			};
+		};
 	};
 };

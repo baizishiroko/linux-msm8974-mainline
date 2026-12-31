@@ -29,6 +29,10 @@ def main():
                         help="warm reset delay for a temporary trial, 0 for persistent boot")
     parser.add_argument("--maxcpus", type=int, default=1,
                         choices=(1, 2, 3, 4), help="maximum online CPUs")
+    parser.add_argument("--serial-console", action="store_true",
+                        help="keep the LIQUID serial gadget active after Android starts")
+    parser.add_argument("--adreno-trial", action="store_true",
+                        help="opt into experimental LIQUID A330 and SMMU probing")
     args = parser.parse_args()
     require(0 <= args.rescue_seconds <= 600, "invalid rescue timeout")
     require(re.fullmatch(r"[a-z0-9_-]{1,24}", args.tag) is not None, "invalid tag")
@@ -50,20 +54,32 @@ def main():
     require(b"TRAILER!!!" in gzip.decompress(ramdisk.read_bytes()), "invalid miniram")
     require(qcdt.read_bytes().startswith(b"QCDT"), "invalid QCDT")
 
+    serial = "androidboot.liquid_serial=1 " if args.serial_console else ""
+    display = ""
+    if "CONFIG_DRM_MSM_MDP5=y" in config:
+        # Double buffering triggers RenderEngine faults with A12's default
+        # gralloc. Use the single-buffer copy path without a VT cursor.
+        display = "msm.vram=64m vt.global_cursor_default=0 consoleblank=0 "
+    if args.adreno_trial:
+        require(display and "CONFIG_ARM_SMMU=y" in config, "A330 requires MDP5 and SMMU")
+        display += "firmware_class.path=/vendor/firmware "
+    cmdline = (
+        f"{serial}{display}"
+        "console=lqram console=ttyGS0 root=/dev/mmcblk0p12 rootfstype=ext4 "
+        f"rootwait ro rootflags=noload init=/init maxcpus={args.maxcpus} cpuidle.off=1 "
+        "clk_ignore_unused regulator_ignore_unused reboot=w panic=10 "
+        "ignore_loglevel androidboot.hardware=qcom androidboot.selinux=permissive "
+        'enforcing=0 printk.devkmsg=on '
+        f'liquid_rescue.rescue_seconds={args.rescue_seconds} '
+        'liquid_rescue.rescue_usb_poke=1 '
+        f"liquid.build={args.tag}"
+    )
+    require(len(cmdline.encode("ascii")) < 512, "boot command line too long")
+
     dest = args.out / args.tag
     dest.mkdir(parents=True, exist_ok=False)
     dtb = dest / "liquid-bringup.dtb"
     shutil.copyfile(boot / "dts/qcom/qcom-msm8974-liquid-bringup.dtb", dtb)
-    cmdline = (
-        "console=lqram console=ttyGS0,115200 root=/dev/mmcblk0p12 rootfstype=ext4 "
-        f"rootwait ro rootflags=noload init=/init maxcpus={args.maxcpus} cpuidle.off=1 "
-        "clk_ignore_unused regulator_ignore_unused reboot=w panic=10 loglevel=8 "
-        "ignore_loglevel androidboot.hardware=qcom androidboot.selinux=permissive "
-        'selinux=1 enforcing=0 printk.devkmsg=on '
-        f'liquid_rescue.rescue_seconds={args.rescue_seconds} '
-        'liquid_rescue.rescue_usb_poke=1 dyndbg="file drivers/usb/dwc3/gadget.c +p" '
-        f"liquid.build={args.tag}"
-    )
     start, tags, kernel_addr = 0x02000000, 0x01E00000, 0x8000
     end = start + ramdisk.stat().st_size
     for key, kind, value in (
@@ -74,6 +90,9 @@ def main():
         sp.run(["fdtput", "-t", kind, str(dtb), "/chosen", key, value], check=True)
         got = sp.check_output(["fdtget", "-t", kind, str(dtb), "/chosen", key], text=True).strip()
         require(got == value, f"chosen {key} mismatch: {got!r}")
+    if args.adreno_trial:
+        for node in ("/soc/iommu@fdb10000", "/soc/gpu@fdb00000"):
+            sp.run(["fdtput", "-t", "s", str(dtb), node, "status", "okay"], check=True)
     carveouts = inspect(dtb)
     require(carveouts["coverage_passed"], "firmware carveout check failed")
     (dest / "carveouts.json").write_text(json.dumps(carveouts, indent=2) + "\n", encoding="utf-8")

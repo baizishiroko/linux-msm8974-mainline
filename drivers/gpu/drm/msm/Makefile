@@ -53,6 +53,10 @@ msm-display-$(CONFIG_DRM_MSM_MDP4) += \
 	disp/mdp4/mdp4_kms.o \
 	disp/mdp4/mdp4_plane.o \
 
+ifeq ($(CONFIG_MSM8974_LIQUID_BRINGUP),y)
+msm-display-$(CONFIG_DRM_MSM_MDP5) += disp/mdp5/edp_8974.o
+endif
+
 msm-display-$(CONFIG_DRM_MSM_MDP5) += \
 	disp/mdp5/mdp5_cfg.o \
 	disp/mdp5/mdp5_cmd_encoder.o \

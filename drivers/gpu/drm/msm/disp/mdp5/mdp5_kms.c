@@ -9,6 +9,8 @@
 #include <linux/interconnect.h>
 #include <linux/of_irq.h>
 
+#include <drm/drm_bridge.h>
+#include <drm/drm_bridge_connector.h>
 #include <drm/drm_debugfs.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
@@ -296,6 +298,22 @@ static int get_dsi_id_from_intf(const struct mdp5_cfg_hw *hw_cfg, int intf_num)
 	return -EINVAL;
 }
 
+static int mdp5_attach_edp(struct drm_device *dev, struct drm_encoder *encoder,
+			   struct drm_bridge *bridge)
+{
+	struct drm_connector *connector;
+	int ret;
+
+	ret = drm_bridge_attach(encoder, bridge, NULL, DRM_BRIDGE_ATTACH_NO_CONNECTOR);
+	if (ret)
+		return ret;
+	connector = drm_bridge_connector_init(dev, encoder);
+	if (IS_ERR(connector))
+		return PTR_ERR(connector);
+
+	return drm_connector_attach_encoder(connector, encoder);
+}
+
 static int modeset_init_intf(struct mdp5_kms *mdp5_kms,
 			     struct mdp5_interface *intf)
 {
@@ -308,10 +326,8 @@ static int modeset_init_intf(struct mdp5_kms *mdp5_kms,
 
 	switch (intf->type) {
 	case INTF_eDP:
-		DRM_DEV_INFO(dev->dev, "Skipping eDP interface %d\n", intf->num);
-		break;
 	case INTF_HDMI:
-		if (!priv->hdmi)
+		if (intf->type == INTF_eDP ? !priv->edp : !priv->hdmi)
 			break;
 
 		ctl = mdp5_ctlm_request(ctlm, intf->num);
@@ -326,7 +342,10 @@ static int modeset_init_intf(struct mdp5_kms *mdp5_kms,
 			break;
 		}
 
-		ret = msm_hdmi_modeset_init(priv->hdmi, dev, encoder);
+		if (intf->type == INTF_eDP)
+			ret = mdp5_attach_edp(dev, encoder, priv->edp);
+		else
+			ret = msm_hdmi_modeset_init(priv->hdmi, dev, encoder);
 		break;
 	case INTF_DSI:
 	{
@@ -917,9 +936,13 @@ static struct platform_driver mdp5_driver = {
 	},
 };
 
+extern struct platform_driver msm_edp_8974_driver;
+
 void __init msm_mdp_register(void)
 {
 	DBG("");
+	if (IS_ENABLED(CONFIG_MSM8974_LIQUID_BRINGUP))
+		platform_driver_register(&msm_edp_8974_driver);
 	platform_driver_register(&mdp5_driver);
 }
 
@@ -927,4 +950,6 @@ void __exit msm_mdp_unregister(void)
 {
 	DBG("");
 	platform_driver_unregister(&mdp5_driver);
+	if (IS_ENABLED(CONFIG_MSM8974_LIQUID_BRINGUP))
+		platform_driver_unregister(&msm_edp_8974_driver);
 }

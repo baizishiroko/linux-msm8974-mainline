@@ -106,6 +106,7 @@ struct msm_drm_private {
 	 * shared by both mdp4 and mdp5..
 	 */
 	struct hdmi *hdmi;
+	struct drm_bridge *edp;
 
 	/* DSI is shared by mdp4 and mdp5 */
 	struct msm_dsi *dsi[MSM_DSI_CONTROLLER_COUNT];

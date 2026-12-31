@@ -7,6 +7,7 @@
 #ifdef CONFIG_DEBUG_FS
 
 #include <linux/debugfs.h>
+#include <linux/fb.h>
 #include <linux/fault-inject.h>
 
 #include <drm/drm_debugfs.h>
@@ -238,6 +239,33 @@ static int msm_mm_show(struct seq_file *m, void *arg)
 	return 0;
 }
 
+/* Report coarse scanout activity without exporting any pixel values. */
+static void liquid_fb_activity(struct seq_file *m, struct fb_info *info)
+{
+	unsigned int x, y, samples = 0, lit = 0, edges = 0;
+	u32 prev = 0;
+
+	if (!info || !info->screen_buffer || info->var.bits_per_pixel != 32 ||
+	    info->var.xres != 1920 || info->var.yres != 1080 ||
+	    info->fix.line_length != 7680 || info->screen_size < 7680 * 1080)
+		return;
+
+	for (y = 8; y < 1080; y += 16) {
+		u32 *row = (u32 *)(info->screen_buffer + y * 7680);
+
+		for (x = 8; x < 1920; x += 16) {
+			u32 rgb = READ_ONCE(row[x]) & 0xffffff;
+
+			lit += !!rgb;
+			edges += rgb != prev;
+			prev = rgb;
+			samples++;
+		}
+	}
+	seq_printf(m, "liquid_fb_activity lit=%u edges=%u samples=%u\n",
+		   lit, edges, samples);
+}
+
 static int msm_fb_show(struct seq_file *m, void *arg)
 {
 	struct drm_info_node *node = m->private;
@@ -248,6 +276,9 @@ static int msm_fb_show(struct seq_file *m, void *arg)
 		seq_printf(m, "fbcon ");
 		fbdev_fb = dev->fb_helper->fb;
 		msm_framebuffer_describe(fbdev_fb, m);
+		if (IS_ENABLED(CONFIG_MSM8974_LIQUID_BRINGUP) &&
+		    of_machine_is_compatible("qcom,msm8974-liquid"))
+			liquid_fb_activity(m, dev->fb_helper->info);
 	}
 
 	mutex_lock(&dev->mode_config.fb_lock);

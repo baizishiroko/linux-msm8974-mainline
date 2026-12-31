@@ -858,7 +858,7 @@ static struct clk_rcg2 edpaux_clk_src = {
 
 static const struct freq_tbl ftbl_mdss_edplink_clk[] = {
 	F(135000000, P_EDPLINK, 2, 0, 0),
-	F(270000000, P_EDPLINK, 11, 0, 0),
+	F(270000000, P_EDPLINK, 1, 0, 0),
 	{ }
 };
 

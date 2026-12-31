@@ -86,6 +86,9 @@ def make_command(
         "-nodefaults",
         "-machine",
         "virt,highmem=off,gic-version=2",
+        # The GPU driver requires the modern virtio-mmio transport.
+        "-global",
+        "virtio-mmio.force-legacy=false",
         "-accel",
         "tcg",
         "-cpu",
@@ -186,7 +189,7 @@ def summarize(serial: Path, elapsed: float) -> dict[str, object]:
         "apexd_activated": apexd_activated,
         "apexd_ready": "Marking APEXd as ready" in text,
         "boot_completed_marker": "LQ_ANDROID_BOOT_COMPLETED=1" in text,
-        "boot_completed_prop1": "sys.boot_completed=1" in text,
+        "boot_completed_prop1": "[sys.boot_completed]: [1]" in text,
         "system_server_started": system_server_started,
         "system_server_starts": system_server_starts,
         "surfaceflinger_starts": text.count("starting service 'surfaceflinger'"),

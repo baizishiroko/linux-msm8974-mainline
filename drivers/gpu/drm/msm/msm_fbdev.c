@@ -5,6 +5,7 @@
  */
 
 #include <linux/fb.h>
+#include <linux/of.h>
 
 #include <drm/drm_drv.h>
 #include <drm/drm_crtc_helper.h>
@@ -78,6 +79,11 @@ static int msm_fbdev_create(struct drm_fb_helper *helper,
 	int ret, pitch;
 
 	format = drm_mode_legacy_fb_format(sizes->surface_bpp, sizes->surface_depth);
+	/* Android's legacy gralloc copies RGBX bytes directly to fb0. */
+	if (IS_ENABLED(CONFIG_MSM8974_LIQUID_BRINGUP) &&
+	    of_machine_is_compatible("qcom,msm8974-liquid-bringup") &&
+	    format == DRM_FORMAT_XRGB8888)
+		format = DRM_FORMAT_XBGR8888;
 
 	DBG("create fbdev: %dx%d@%d (%dx%d)", sizes->surface_width,
 			sizes->surface_height, sizes->surface_bpp,
@@ -119,6 +125,8 @@ static int msm_fbdev_create(struct drm_fb_helper *helper,
 	fbi->fbops = &msm_fb_ops;
 
 	drm_fb_helper_fill_info(fbi, helper, sizes);
+	if (format == DRM_FORMAT_XBGR8888)
+		swap(fbi->var.red.offset, fbi->var.blue.offset);
 
 	fbi->screen_buffer = msm_gem_get_vaddr(bo);
 	if (IS_ERR(fbi->screen_buffer)) {
