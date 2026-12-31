@@ -114,6 +114,12 @@ struct drm_client_dev {
 	 * before. It is usually not tried again.
 	 */
 	bool hotplug_failed;
+
+	/**
+	 * @scale_to_fit: Scale the whole framebuffer onto a single output.
+	 * Only for atomic clients using an unpanned, scaler-capable plane.
+	 */
+	bool scale_to_fit;
 };
 
 int drm_client_init(struct drm_device *dev, struct drm_client_dev *client,

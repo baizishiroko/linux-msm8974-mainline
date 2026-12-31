@@ -22,6 +22,10 @@ static bool fbdev = true;
 MODULE_PARM_DESC(fbdev, "Enable fbdev compat layer");
 module_param(fbdev, bool, 0600);
 
+static unsigned int liquid_fb_div = 1;
+module_param(liquid_fb_div, uint, 0444);
+MODULE_PARM_DESC(liquid_fb_div, "LIQUID eDP fbdev scale divisor (1, 2 or 3)");
+
 /*
  * fbdev funcs, to implement legacy fbdev interface on top of drm driver
  */
@@ -82,8 +86,19 @@ static int msm_fbdev_create(struct drm_fb_helper *helper,
 	/* Android's legacy gralloc copies RGBX bytes directly to fb0. */
 	if (IS_ENABLED(CONFIG_MSM8974_LIQUID_BRINGUP) &&
 	    of_machine_is_compatible("qcom,msm8974-liquid-bringup") &&
-	    format == DRM_FORMAT_XRGB8888)
+	    format == DRM_FORMAT_XRGB8888) {
 		format = DRM_FORMAT_XBGR8888;
+		/* Keep the panel timings native and let MDP5 upscale fb0. */
+		if ((liquid_fb_div == 2 || liquid_fb_div == 3) &&
+		    sizes->surface_width == 1920 && sizes->surface_height == 1080 &&
+		    sizes->fb_width == 1920 && sizes->fb_height == 1080) {
+			sizes->surface_width /= liquid_fb_div;
+			sizes->surface_height /= liquid_fb_div;
+			sizes->fb_width = sizes->surface_width;
+			sizes->fb_height = sizes->surface_height;
+			helper->client.scale_to_fit = true;
+		}
+	}
 
 	DBG("create fbdev: %dx%d@%d (%dx%d)", sizes->surface_width,
 			sizes->surface_height, sizes->surface_bpp,

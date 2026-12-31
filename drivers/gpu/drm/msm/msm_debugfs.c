@@ -246,14 +246,15 @@ static void liquid_fb_activity(struct seq_file *m, struct fb_info *info)
 	u32 prev = 0;
 
 	if (!info || !info->screen_buffer || info->var.bits_per_pixel != 32 ||
-	    info->var.xres != 1920 || info->var.yres != 1080 ||
-	    info->fix.line_length != 7680 || info->screen_size < 7680 * 1080)
+	    !info->var.xres || !info->var.yres || info->var.xres > 1920 ||
+	    info->var.yres > 1080 || info->fix.line_length < info->var.xres * 4 ||
+	    info->var.yres > info->screen_size / info->fix.line_length)
 		return;
 
-	for (y = 8; y < 1080; y += 16) {
-		u32 *row = (u32 *)(info->screen_buffer + y * 7680);
+	for (y = 8; y < info->var.yres; y += 16) {
+		u32 *row = (u32 *)(info->screen_buffer + y * info->fix.line_length);
 
-		for (x = 8; x < 1920; x += 16) {
+		for (x = 8; x < info->var.xres; x += 16) {
 			u32 rgb = READ_ONCE(row[x]) & 0xffffff;
 
 			lit += !!rgb;

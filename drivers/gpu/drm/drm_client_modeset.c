@@ -21,6 +21,7 @@
 #include <drm/drm_drv.h>
 #include <drm/drm_edid.h>
 #include <drm/drm_encoder.h>
+#include <drm/drm_framebuffer.h>
 #include <drm/drm_print.h>
 
 #include "drm_crtc_internal.h"
@@ -1049,6 +1050,14 @@ retry:
 		ret = __drm_atomic_helper_set_config(mode_set, state);
 		if (ret != 0)
 			goto out_state;
+
+		if (client->scale_to_fit && mode_set->mode && mode_set->fb) {
+			struct drm_plane_state *plane_state;
+
+			plane_state = drm_atomic_get_new_plane_state(state, primary);
+			plane_state->src_w = mode_set->fb->width << 16;
+			plane_state->src_h = mode_set->fb->height << 16;
+		}
 
 		/*
 		 * __drm_atomic_helper_set_config() sets active when a

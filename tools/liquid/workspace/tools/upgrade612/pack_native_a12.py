@@ -33,6 +33,8 @@ def main():
                         help="keep the LIQUID serial gadget active after Android starts")
     parser.add_argument("--adreno-trial", action="store_true",
                         help="opt into experimental LIQUID A330 and SMMU probing")
+    parser.add_argument("--fb-divisor", type=int, choices=(1, 2, 3), default=1,
+                        help="scale fbdev with MDP5 on the 1080p LIQUID panel")
     args = parser.parse_args()
     require(0 <= args.rescue_seconds <= 600, "invalid rescue timeout")
     require(re.fullmatch(r"[a-z0-9_-]{1,24}", args.tag) is not None, "invalid tag")
@@ -63,12 +65,17 @@ def main():
     if args.adreno_trial:
         require(display and "CONFIG_ARM_SMMU=y" in config, "A330 requires MDP5 and SMMU")
         display += "firmware_class.path=/vendor/firmware "
+    if args.fb_divisor != 1:
+        require(display and "CONFIG_DRM_FBDEV_OVERALLOC=100" in config,
+                "scaled fbdev requires single-buffer MDP5")
+        display += f"msm.liquid_fb_div={args.fb_divisor} "
+    verbose = "ignore_loglevel " if args.fb_divisor == 1 else ""
     cmdline = (
         f"{serial}{display}"
         "console=lqram console=ttyGS0 root=/dev/mmcblk0p12 rootfstype=ext4 "
         f"rootwait ro rootflags=noload init=/init maxcpus={args.maxcpus} cpuidle.off=1 "
         "clk_ignore_unused regulator_ignore_unused reboot=w panic=10 "
-        "ignore_loglevel androidboot.hardware=qcom androidboot.selinux=permissive "
+        f"{verbose}androidboot.hardware=qcom androidboot.selinux=permissive "
         'enforcing=0 printk.devkmsg=on '
         f'liquid_rescue.rescue_seconds={args.rescue_seconds} '
         'liquid_rescue.rescue_usb_poke=1 '
