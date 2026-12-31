@@ -505,9 +505,7 @@ static void mdp5_crtc_atomic_disable(struct drm_crtc *crtc,
 		mdp_irq_unregister(&mdp5_kms->base, &mdp5_crtc->pp_done);
 
 	mdp_irq_unregister(&mdp5_kms->base, &mdp5_crtc->err);
-	/* Keep balanced with atomic_enable: LIQUID skips MDP runtime suspend. */
-	if (!of_machine_is_compatible("qcom,msm8974-liquid"))
-		pm_runtime_put_sync(dev);
+	pm_runtime_put_sync(dev);
 
 	if (crtc->state->event && !crtc->state->active) {
 		WARN_ON(mdp5_crtc->event);
@@ -545,9 +543,7 @@ static void mdp5_crtc_atomic_enable(struct drm_crtc *crtc,
 	if (WARN_ON(mdp5_crtc->enabled))
 		return;
 
-	/* LIQUID fixed eDP loses mainlink on MDP runtime suspend; keep clocks on. */
-	if (!of_machine_is_compatible("qcom,msm8974-liquid"))
-		pm_runtime_get_sync(dev);
+	pm_runtime_get_sync(dev);
 
 	if (mdp5_crtc->lm_cursor_enabled) {
 		/*

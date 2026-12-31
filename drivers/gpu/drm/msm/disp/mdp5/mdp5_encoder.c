@@ -5,8 +5,6 @@
  * Author: Rob Clark <robdclark@gmail.com>
  */
 
-#include <linux/of.h>
-
 #include <drm/drm_crtc.h>
 #include <drm/drm_probe_helper.h>
 
@@ -132,14 +130,6 @@ static void mdp5_vid_encoder_disable(struct drm_encoder *encoder)
 
 	if (WARN_ON(!mdp5_encoder->enabled))
 		return;
-
-	/* LIQUID fixed eDP panel must never lose video timing: powerMode=Off would
-	 * otherwise drop TIMING_ENGINE_EN and force an eDP link retrain on wake.
-	 */
-	if (of_machine_is_compatible("qcom,msm8974-liquid")) {
-		mdp5_encoder->enabled = false;
-		return;
-	}
 
 	mdp5_ctl_set_encoder_state(ctl, pipeline, false);
 

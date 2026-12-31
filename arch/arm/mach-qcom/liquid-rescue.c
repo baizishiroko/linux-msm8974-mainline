@@ -49,15 +49,12 @@
 
 static void __iomem *imem_va;
 static void __iomem *pshold_va;
-static void __iomem *spmi_va;
 static void __iomem *wdt_va;
 static void __iomem *lqlog_va;
 
 static atomic_t dying = ATOMIC_INIT(0);
 static struct kmsg_dump_iter lql_iter = { .cur_seq = 0, .next_seq = U64_MAX };
 static DEFINE_MUTEX(lql_lock);
-static DEFINE_SPINLOCK(spmi_lock);
-static bool spmi_busy_warned;
 
 static int scm_atomic2(u32 svc, u32 cmd, u32 a1, u32 a2);
 static int scm_atomic1(u32 svc, u32 cmd, u32 a1);
@@ -129,207 +126,32 @@ static void feed_lqlog(void)
 	mutex_unlock(&lql_lock);
 }
 
-/* SPMI v1 arbiter: EXT_WRITEL=0, EXT_READL=1 (bc=0 means 1 byte). */
-static int spmi_wait_done_v1(u32 off)
-{
-	int i;
-	u32 st;
-
-	for (i = 0; i < 5000; i++) {
-		st = readl_relaxed(spmi_va + off + 0x08);
-		if (st & 1) {
-			if (st & 0x0e)
-				return -EIO;
-			return 0;
-		}
-		udelay(1);
-	}
-	return -ETIMEDOUT;
-}
-
-static int spmi_try_acquire(unsigned long *flags)
-{
-	spin_lock_irqsave(&spmi_lock, *flags);
-	return 0;
-}
-
-static void spmi_release(unsigned long flags)
-{
-	spin_unlock_irqrestore(&spmi_lock, flags);
-}
-
-static int spmi_read1_v1(u8 sid, u16 addr, u8 *val)
-{
-	u32 cmd;
-	int rc;
-	unsigned long flags;
-	const u32 ch = 0x800; /* v1 rw/obs channel (channel 0) */
-
-	if (!spmi_va)
-		return -ENODEV;
-	if (spmi_try_acquire(&flags))
-		return -EBUSY;
-	cmd = (1u << 27) | ((u32)(sid & 0xf) << 20) | ((u32)addr << 4);
-	writel_relaxed(cmd, spmi_va + ch + 0x00);
-	for (rc = 0; rc < 5000; rc++) {
-		u32 st = readl_relaxed(spmi_va + ch + 0x08);
-
-		if (st & 1) {
-			if (!(st & 0x0e))
-				*val = readl_relaxed(spmi_va + ch + 0x18) & 0xff;
-			else
-				rc = -EIO;
-			break;
-		}
-		udelay(1);
-		rc = -ETIMEDOUT;
-	}
-	spmi_release(flags);
-	return rc;
-}
-
-static int spmi_write1_v1(u8 sid, u16 addr, u8 val)
-{
-	u32 cmd;
-	int rc;
-	unsigned long flags;
-
-	if (!spmi_va)
-		return -ENODEV;
-	if (spmi_try_acquire(&flags))
-		return -EBUSY;
-	writel_relaxed(val, spmi_va + 0x800 + 0x10);
-	wmb();
-	cmd = (0u << 27) | ((u32)(sid & 0xf) << 20) | ((u32)addr << 4);
-	writel_relaxed(cmd, spmi_va + 0x800 + 0x00);
-	rc = spmi_wait_done_v1(0x800);
-	spmi_release(flags);
-	return rc;
-}
-
-static int pmic_set_reset_mode(u8 mode)
-{
-	u8 rev2 = 0xff, v = 0xff;
-	u16 rst_en;
-	int r1, r2, r3, r4;
-
-	r1 = spmi_read1_v1(0, 0x0801, &rev2);
-	rst_en = (rev2 == 0x00) ? 0x085a : 0x085b;
-	r2 = spmi_read1_v1(0, rst_en, &v);
-	if (r2 == 0)
-		spmi_write1_v1(0, rst_en, v & ~0x80);
-	/* LK 0x17240 always clears 0x85b bit7 before writing 0x85a */
-	spmi_write1_v1(0, 0x085b, 0x00);
-	udelay(300);
-	r3 = spmi_write1_v1(0, 0x085a, mode);
-	udelay(50);
-	if (rst_en == 0x085b)
-		r4 = spmi_write1_v1(0, 0x085b, 0x80);
-	else
-		r4 = spmi_write1_v1(0, 0x085a, mode | 0x80);
-	udelay(100);
-	spmi_read1_v1(0, 0x085a, &v);
-	printk(KERN_EMERG "LQRESCUE: PMIC reset mode=%u rev2=0x%02x r=%d/%d/%d/%d ps0x85a=0x%02x\n",
-	       mode, rev2, r1, r2, r3, r4, v);
-	return (v & 0x0f) == mode ? 0 : -EIO;
-}
-
 static bool restarting;
 
-static void __noreturn hard_reset_hw(u32 reason)
+static void __noreturn rescue_reboot_bootloader(void)
 {
-	u8 mode = (reason == REASON_FASTBOOT) ? PON_WARM_RESET : PON_HARD_RESET;
-	u32 __iomem *tcsr;
-
-	atomic_inc(&dying);
-	feed_lqlog();
-
-	/* Turn off KPSS watchdog while reconfiguring PMIC. */
-	if (wdt_va) {
-		writel(0, wdt_va + 0x08);
-		wmb();
+	if (!atomic_xchg(&dying, 1)) {
+		feed_lqlog();
+		pr_emerg("LQRESCUE: rebooting to bootloader\n");
+		kernel_restart("bootloader");
 	}
-	pmic_set_reset_mode(mode);
-
-	/* Clear dload cookies and write reason LAST (LK 0x870). */
-	if (imem_va) {
-		writel(0, imem_va + IMEM_DLOAD0);
-		writel(0, imem_va + IMEM_DLOAD1);
-		writel(0, imem_va + IMEM_EMERG);
-		writel(0, imem_va + IMEM_EMERG + 0x04);
-		writel(0, imem_va + IMEM_EMERG + 0x08);
-		writel(0, imem_va + IMEM_CAUSE);
-		writel(reason, imem_va + IMEM_REASON);
-		wmb();
-	}
-
-	/* LK clears TCSR bit17 at 0xfc40780 (PON reset clear), never DISABLE_PMIC_ARBITER. */
-	tcsr = ioremap(0xfc400000UL, 0x1000);
-	if (tcsr) {
-		writel(readl(tcsr + 0x780) & ~0x20000, tcsr + 0x780);
-		wmb();
-	}
-	if (pshold_va) {
-		writel(0, pshold_va);
-		wmb();
-	}
-	mdelay(5000);
-	if (wdt_va) {
-		u32 t = (128 * WDT_TICK_HZ) / 1000;
-		writel(0, wdt_va + 0x08);
-		writel(1, wdt_va + 0x04);
-		writel(t, wdt_va + 0x10);
-		writel(t, wdt_va + 0x14);
-		writel(1, wdt_va + 0x08);
-		wmb();
-	}
-	mdelay(3000);
-	panic("LQRESCUE: reset fallback exhausted");
+	emergency_restart();
 }
 
 static int sys_off_rescue_cb(struct sys_off_data *data)
 {
-	u32 reason = 0;
-	u8 mode = PON_HARD_RESET;
-
-	if (!persistent) {
-		reason = REASON_FASTBOOT;
-		if (data && data->cmd &&
-		    (strncmp(data->cmd, "bootloader", 10) == 0 ||
-		     strncmp(data->cmd, "fastboot", 8) == 0))
-			reason = REASON_FASTBOOT;
-		hard_reset_hw(reason);
-	}
-
-	/* Daily boot: match stock 3.4 & LK cold reset semantics.
-	 * Normal restart: reason=0 (or stock 0x77665501), PMIC mode=7 (HARD_RESET).
-	 * bootloader/fastboot: reason=0x77665500, PMIC mode=1 (LK warm reset into fastboot).
-	 * recovery: reason=0x77665502, PMIC mode=7.
-	 * Let msm-poweroff (priority 128) drive PS_HOLD after we finish SPMI writes.
+	/* PMIC reset type is configured by pm8941-pwrkey reboot notifier via regmap,
+	 * IMEM reason by syscon-reboot-mode, PS_HOLD by msm-poweroff (prio 128).
+	 * Only disarm the KPSS watchdog here and never touch SPMI directly.
 	 */
-	if (data && data->cmd) {
-		if (!strncmp(data->cmd, "bootloader", 10) ||
-		    !strncmp(data->cmd, "fastboot", 8)) {
-			reason = REASON_FASTBOOT;
-			mode = PON_WARM_RESET;
-		} else if (!strncmp(data->cmd, "recovery", 8)) {
-			reason = REASON_RECOVERY;
-			mode = PON_HARD_RESET;
-		}
-	}
 	restarting = true;
 	if (wdt_va) {
 		writel(0, wdt_va + 0x08);
 		wmb();
 	}
-	/* Keep TZ watchdog debug disabled like stock restart_v2 (do NOT halt arbiter). */
 	scm_atomic2(1, 0x9, 1, 0);
-	pmic_set_reset_mode(mode);
-	clear_dload_set_reason(reason);
-	/* Verify reason wasn't clobbered */
-	pr_emerg("LQRESCUE: sys_off restart cmd=%s reason=0x%x imem=0x%x mode=%u\n",
-		 data && data->cmd ? data->cmd : "(null)", reason,
-		 imem_va ? readl(imem_va + IMEM_REASON) : 0, mode);
+	pr_emerg("LQRESCUE: sys_off restart cmd=%s (PMIC/reboot-mode/PS_HOLD clean path)\n",
+		 data && data->cmd ? data->cmd : "(null)");
 	return NOTIFY_DONE;
 }
 
@@ -338,7 +160,7 @@ static int panic_rescue_notify(struct notifier_block *nb, unsigned long action, 
 	if (persistent)
 		return NOTIFY_DONE;
 	pr_emerg("LQRESCUE: panic notifier invoked\n");
-	hard_reset_hw(REASON_FASTBOOT);
+	rescue_reboot_bootloader();
 }
 
 static struct notifier_block panic_rescue_nb = {
@@ -419,7 +241,7 @@ static int rescue_kthread(void *unused)
 			msleep(50);
 			continue;
 		}
-		if (rescue_seconds != 0) {
+		if (rescue_seconds > 0) {
 			clear_dload_set_reason(REASON_FASTBOOT);
 			pet_hw_wdt();
 		}
@@ -430,7 +252,7 @@ static int rescue_kthread(void *unused)
 		    time_after(jiffies, start_jiffies + timeout_ticks)) {
 			pr_emerg("LQRESCUE: timeout (%d s) reached, hard resetting to bootloader\n",
 				 rescue_seconds);
-			hard_reset_hw(REASON_FASTBOOT);
+			rescue_reboot_bootloader();
 		}
 		ticks++;
 		msleep(200);
@@ -509,8 +331,7 @@ static int __init rescue_early_init(void)
 
 	imem_va = ioremap(IMEM_PHYS, 0x1000);
 	pshold_va = ioremap(PSHOLD_PHYS, 0x1000);
-	spmi_va = ioremap(SPMI_BASE, 0x1000);
-	wdt_va = ioremap(KPSS_WDT_PHYS, 0x1000);
+		wdt_va = ioremap(KPSS_WDT_PHYS, 0x1000);
 	lqlog_va = ioremap(LQLOG_PHYS, LQLOG_MAX + 4096);
 
 	if (wdt_va) {
@@ -524,16 +345,13 @@ static int __init rescue_early_init(void)
 	}
 
 	if (persistent) {
-		/* Never force warm reset or fastboot reason in daily mode. Leave PMIC
-		 * reset mode and IMEM boot reason in LK's clean state until sys_off.
-		 */
-		clear_dload_set_reason(0);
-		pr_emerg("LQRESCUE: persistent daily mode: WDT off, clean IMEM, PMIC untouched\n");
+		scm_rc = scm_atomic2(1, 0x9, 1, 0);
+		pr_emerg("LQRESCUE: persistent daily mode: KPSS WDT off, TZ scm=%d, PMIC/IMEM untouched\n",
+			 scm_rc);
 		return 0;
 	}
 
 	scm_rc = scm_atomic2(1 /* SCM_SVC_BOOT */, 0x9 /* WDOG_DEBUG_BOOT_PART */, 1, 0);
-	pmic_set_reset_mode(PON_WARM_RESET);
 	clear_dload_set_reason(REASON_FASTBOOT);
 	if (wdt_va && rescue_seconds > 0) {
 		writel(0, wdt_va + 0x08);

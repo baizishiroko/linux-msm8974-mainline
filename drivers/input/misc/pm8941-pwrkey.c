@@ -7,6 +7,7 @@
 #include <linux/delay.h>
 #include <linux/errno.h>
 #include <linux/input.h>
+#include <linux/string.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
 #include <linux/ktime.h>
@@ -111,7 +112,7 @@ static int pm8941_reboot_notify(struct notifier_block *nb,
 	 * Updates of PON_PS_HOLD_ENABLE requires 3 sleep cycles between
 	 * writes.
 	 */
-	usleep_range(100, 1000);
+	udelay(500);
 
 	switch (code) {
 	case SYS_HALT:
@@ -120,7 +121,9 @@ static int pm8941_reboot_notify(struct notifier_block *nb,
 		break;
 	case SYS_RESTART:
 	default:
-		if (reboot_mode == REBOOT_WARM)
+		if (reboot_mode == REBOOT_WARM ||
+		    (unused && (!strncmp(unused, "bootloader", 10) ||
+				!strncmp(unused, "fastboot", 8))))
 			reset_type = PON_PS_HOLD_TYPE_WARM_RESET;
 		else
 			reset_type = PON_PS_HOLD_TYPE_HARD_RESET;
@@ -171,13 +174,9 @@ static irqreturn_t pm8941_pwrkey_irq(int irq, void *_data)
 						pwrkey->sw_debounce_time_us);
 
 	/*
-	 * Simulate a press event in case a release event occurred without a
-	 * corresponding press event.
-	 */
-	if (!pwrkey->last_status && !sts) {
-		input_report_key(pwrkey->input, pwrkey->code, 1);
-		input_sync(pwrkey->input);
-	}
+	/* Ignore spurious interrupts when the real line level has not changed. */
+	if (!!sts == pwrkey->last_status)
+		return IRQ_HANDLED;
 	pwrkey->last_status = sts;
 
 	input_report_key(pwrkey->input, pwrkey->code, sts);
@@ -374,6 +373,12 @@ static int pm8941_pwrkey_probe(struct platform_device *pdev)
 			dev_err(&pdev->dev, "failed to set pull: %d\n", error);
 			return error;
 		}
+	}
+
+	{
+		unsigned int sts = 0;
+		if (!regmap_read(pwrkey->regmap, pwrkey->baseaddr + PON_RT_STS, &sts))
+			pwrkey->last_status = !!(sts & pwrkey->data->status_bit);
 	}
 
 	error = devm_request_threaded_irq(&pdev->dev, pwrkey->irq,

@@ -233,7 +233,6 @@ static ssize_t store_blank(struct device *device,
 
 	arg = simple_strtoul(buf, &last, 0);
 	console_lock();
-	arg = fb_blank_clamp_liquid(fb_info, arg);
 	err = fb_blank(fb_info, arg);
 	/* might again call into fb_blank */
 	fbcon_fb_blanked(fb_info, arg);

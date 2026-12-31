@@ -50,11 +50,23 @@ def main():
     if args.daily_boot:
         args.adb_acm = not args.serial_console
         args.maxcpus = 4
-        args.rescue_seconds = 0
         args.adreno_trial = True
         args.mesa_trial = True
         args.fb_divisor = 3
         args.r28_baseline = True
+        if not args.serial_console:
+            args.rescue_seconds = 0
+        elif args.rescue_seconds <= 0:
+            args.rescue_seconds = 600
+    elif args.serial_console:
+        # Temporary serial debug trial: verified r28 desktop config + rescue timeout.
+        args.maxcpus = 4
+        args.adreno_trial = True
+        args.mesa_trial = True
+        args.fb_divisor = 3
+        args.r28_baseline = True
+        if args.rescue_seconds <= 0:
+            args.rescue_seconds = 600
     if args.r28_baseline and not args.daily_boot:
         require(args.mesa_trial and args.fb_divisor == 3 and args.rescue_seconds > 0,
                 "r28 baseline requires a temporary 640x360 Mesa trial")
@@ -110,9 +122,10 @@ def main():
                 "Mesa requires Adreno and the bringup kernel without CPU idle")
         cpu_idle = "androidboot.lqgpu=1 "
     panic_arg = "panic=0 "
+    is_persistent = args.daily_boot and not args.serial_console
     rescue_arg = (
         "liquid_rescue.persistent=1 liquid_rescue.rescue_seconds=0 "
-        if args.daily_boot else
+        if is_persistent else
         f"liquid_rescue.rescue_seconds={args.rescue_seconds} liquid_rescue.rescue_usb_poke=1 "
     )
     # Daily ADB boot must NOT use ttyGS0 as printk console (gs_console UAF on UDC

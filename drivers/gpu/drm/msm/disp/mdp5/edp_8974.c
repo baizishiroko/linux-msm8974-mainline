@@ -315,10 +315,6 @@ static void edp_pre_enable(struct drm_bridge *bridge)
 	struct device *dev = edp->dev;
 	int ret, i;
 
-	dev_info(dev, "eDP pre-enable (r28 sequence)\n");
-	if (of_machine_is_compatible("qcom,msm8974-liquid") &&
-	    edp->trained && edp->powered)
-		return;
 	ret = pm_runtime_resume_and_get(dev->parent);
 	if (ret < 0)
 		goto fail;
@@ -383,8 +379,6 @@ static void edp_disable(struct drm_bridge *bridge)
 {
 	struct liquid_edp *edp = to_edp(bridge);
 
-	if (of_machine_is_compatible("qcom,msm8974-liquid"))
-		return;
 	if (edp->trained)
 		backlight_disable(edp->backlight);
 	edp->trained = false;
@@ -394,8 +388,6 @@ static void edp_post_disable(struct drm_bridge *bridge)
 {
 	struct liquid_edp *edp = to_edp(bridge);
 
-	if (of_machine_is_compatible("qcom,msm8974-liquid"))
-		return;
 	if (!edp->powered)
 		return;
 	writel(0, edp->base + EDP_STATE_CTRL);
