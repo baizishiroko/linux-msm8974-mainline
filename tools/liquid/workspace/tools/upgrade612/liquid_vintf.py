@@ -53,6 +53,11 @@ def set_kernel_level(text):
 
 
 def prepare(source, output, helper):
+    stage_patch(source, output, helper, ((MATRIX, add_kernel), (MANIFEST, set_kernel_level)))
+
+
+def stage_patch(source, output, helper, transforms, *, template=None):
+    """Preserve original inodes and prepare matching forward and rollback stages."""
     output.mkdir(parents=True, exist_ok=False)
     image = output / 'system-a12-liquid.raw.img'
     subprocess.run(['cp', '--sparse=always', source / image.name, image], check=True)
@@ -61,7 +66,7 @@ def prepare(source, output, helper):
         subprocess.run(['mount', '-o', 'loop,rw,nosuid,nodev,noexec', image, root], check=True)
         try:
             files = {}
-            for name, transform in ((MATRIX, add_kernel), (MANIFEST, set_kernel_level)):
+            for name, transform in transforms:
                 path = (root / name).resolve(strict=True)
                 if not path.is_relative_to(root) or not path.is_file():
                     raise ValueError('unexpected VINTF path')
@@ -79,7 +84,7 @@ def prepare(source, output, helper):
             (dest / f'stage_{i}.bin').write_text(versions[index])
             stages.append(f'{name} /lqstg_{i}\n')
         (dest / 'lq_patch.list').write_text(''.join(stages))
-        build_patch_rescue(source / 'boot-rescue-display.img', dest, helper=helper)
+        build_patch_rescue(template or source / 'boot-rescue-display.img', dest, helper=helper)
 
 
 if __name__ == '__main__':
