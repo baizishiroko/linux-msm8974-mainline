@@ -1855,6 +1855,21 @@ static int arm_smmu_device_cfg_probe(struct arm_smmu_device *smmu)
 
 	/* Check for size mismatch of SMMU address space from mapped region */
 	size = 1 << (FIELD_GET(ARM_SMMU_ID1_NUMPAGENDXB, id) + 1);
+
+	/*
+	 * The LIQUID GPU SMMUv1 reports a 32 KiB aperture in ID1. Its
+	 * three context banks are actually at 0xfdb18000..0xfdb1afff,
+	 * halfway into the 64 KiB resource in the board firmware.
+	 */
+	if (IS_ENABLED(CONFIG_MSM8974_LIQUID_BRINGUP) &&
+	    smmu->version == ARM_SMMU_V1 && smmu->ioaddr == 0xfdb10000 &&
+	    smmu->numpage == SZ_64K && smmu->pgshift == 12 && size == 4 &&
+	    FIELD_GET(ARM_SMMU_ID1_NUMCB, id) == 3 &&
+	    of_machine_is_compatible("qcom,msm8974-liquid-bringup")) {
+		size = 8;
+		dev_info(smmu->dev, "LIQUID GPU context banks at offset 0x8000\n");
+	}
+
 	if (smmu->numpage != 2 * size << smmu->pgshift)
 		dev_warn(smmu->dev,
 			"SMMU address space size (0x%x) differs from mapped region size (0x%x)!\n",
