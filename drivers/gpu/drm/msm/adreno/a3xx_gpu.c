@@ -367,6 +367,14 @@ static void a3xx_recover(struct msm_gpu *gpu)
 {
 	int i;
 
+	DRM_ERROR("%s: recovery: status=%08x irq=%08x rptr=%x wptr=%x ib1sz=%x scratch2=%x\n",
+		  gpu->name, gpu_read(gpu, REG_A3XX_RBBM_STATUS),
+		  gpu_read(gpu, REG_A3XX_RBBM_INT_0_STATUS),
+		  gpu_read(gpu, REG_AXXX_CP_RB_RPTR),
+		  gpu_read(gpu, REG_AXXX_CP_RB_WPTR),
+		  gpu_read(gpu, REG_AXXX_CP_IB1_BUFSZ),
+		  gpu_read(gpu, REG_AXXX_CP_SCRATCH_REG2));
+
 	adreno_dump_info(gpu);
 
 	for (i = 0; i < 8; i++) {
@@ -407,7 +415,11 @@ static bool a3xx_idle(struct msm_gpu *gpu)
 	/* then wait for GPU to finish: */
 	if (spin_until(!(gpu_read(gpu, REG_A3XX_RBBM_STATUS) &
 			A3XX_RBBM_STATUS_GPU_BUSY))) {
-		DRM_ERROR("%s: timeout waiting for GPU to idle!\n", gpu->name);
+		DRM_ERROR("%s: idle timeout: status=%08x irq=%08x rptr=%x wptr=%x\n",
+			  gpu->name, gpu_read(gpu, REG_A3XX_RBBM_STATUS),
+			  gpu_read(gpu, REG_A3XX_RBBM_INT_0_STATUS),
+			  gpu_read(gpu, REG_AXXX_CP_RB_RPTR),
+			  gpu_read(gpu, REG_AXXX_CP_RB_WPTR));
 
 		/* TODO maybe we need to reset GPU here to recover from hang? */
 		return false;
