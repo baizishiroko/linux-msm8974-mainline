@@ -31,9 +31,9 @@ def main():
                         choices=(1, 2, 3, 4), help="maximum online CPUs")
     usb = parser.add_mutually_exclusive_group()
     usb.add_argument("--serial-console", action="store_true",
-                     help="keep the LIQUID serial gadget active after Android starts")
+                     help="debug trial: keep the LIQUID serial gadget and ttyGS0 console")
     usb.add_argument("--adb-acm", action="store_true",
-                     help="let Android bind FunctionFS ADB and ACM together on the UDC")
+                     help="bind FunctionFS pure ADB on the UDC (no serial gadget)")
     parser.add_argument("--mesa-trial", action="store_true",
                         help="activate LIQUID Mesa sidecars for this boot only")
     parser.add_argument("--adreno-trial", action="store_true",
@@ -84,8 +84,7 @@ def main():
     if args.adb_acm:
         for flag in ("CONFIG_USB_CONFIGFS_ACM=y", "CONFIG_USB_CONFIGFS_F_FS=y"):
             require(flag in config, f"missing {flag}")
-        # Let configfs allocate ttyGS0. Unbinding a live g_serial console can
-        # block while init still has the port open.
+        # Pure ADB daily: no serial gadget, no ttyGS0 console.
         serial = "g_serial.enable=0 "
     display = ""
     if "CONFIG_DRM_MSM_MDP5=y" in config:

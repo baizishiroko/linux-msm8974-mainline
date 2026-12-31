@@ -1,8 +1,7 @@
-# LIQUID owns g1. Keep ADB on MI_00 (PID 0x4ee8) and ACM on MI_02 (ttyGS0, console=0).
+# LIQUID daily default: pure FunctionFS ADB on PID 0x4ee7 (no ACM, no ttyGS0 console).
 log_usb() { echo "LQ_USB $*" > /dev/kmsg; }
 
-# Keep Android Awake and keyguard disabled on every LIQUID boot. Run in background
-# so this oneshot never blocks USB bring-up on boot_completed.
+# Keep Android Awake and keyguard disabled after boot (non-blocking).
 (
     i=0
     while [ "$(getprop sys.boot_completed)" != 1 ] && [ "$i" -lt 180 ]; do
@@ -33,7 +32,6 @@ fi
 grep -q ' /config configfs ' /proc/mounts || mount -t configfs configfs /config
 G=/config/usb_gadget/g1
 C=$G/configs/b.1
-A=$G/functions/acm.gs0
 FFS=/dev/usb-ffs/adb
 mkdir -p "$G/strings/0x409" "$C/strings/0x409"
 
@@ -45,26 +43,18 @@ rm -f "$C/f2" "$C/f1"
 SER=$(getprop ro.serialno)
 [ -n "$SER" ] || SER=LIQUID8974
 
-# 18d1:4ee8 with ADB at MI_00 matches the signed Android Composite ADB driver on
-# this host (oem3.inf). 4ee2+MI_01 is claimed by fastboot driver and breaks ADB.
+# Pure ADB: PID 0x4ee7 is the standard Android adb-only ID (oem3.inf has 4EE7).
 echo 0x18d1 > "$G/idVendor"
-echo 0x4ee8 > "$G/idProduct"
+echo 0x4ee7 > "$G/idProduct"
 echo 0x0200 > "$G/bcdUSB"
-echo 0xef > "$G/bDeviceClass"
-echo 0x02 > "$G/bDeviceSubClass"
-echo 0x01 > "$G/bDeviceProtocol"
+echo 0x00 > "$G/bDeviceClass"
+echo 0x00 > "$G/bDeviceSubClass"
+echo 0x00 > "$G/bDeviceProtocol"
 echo Liquid > "$G/strings/0x409/manufacturer"
-echo 'LIQUID ADB ACM' > "$G/strings/0x409/product"
+echo 'LIQUID ADB' > "$G/strings/0x409/product"
 echo "$SER" > "$G/strings/0x409/serialnumber"
 echo 0x80 > "$C/bmAttributes"
 echo 500 > "$C/MaxPower"
-
-mkdir -p "$A"
-# Disable gserial console before binding so gs_console work never races UDC.
-if [ -w "$A/console" ]; then
-    echo 0 > "$A/console" 2>/dev/null
-fi
-log_usb "acm console=$(cat "$A/console" 2>/dev/null)"
 
 mkdir -p "$G/functions/ffs.adb" "$FFS"
 grep -q ' /dev/usb-ffs/adb functionfs ' /proc/mounts ||
@@ -82,11 +72,7 @@ if [ "$(getprop init.svc.adbd)" = "running" ]; then
     done
 fi
 setprop sys.usb.ffs.ready 0
-# Link ffs.adb FIRST (f1 -> MI_00) and acm SECOND (f2 -> MI_02 with IAD).
-# Kernel configfs numbers interfaces in symlink creation order for f1..fN:
-# link ffs.adb into f1 and acm into f2 to put ADB on interface 0.
 ln -s "$G/functions/ffs.adb" "$C/f1"
-ln -s "$A" "$C/f2"
 setprop sys.usb.config adb
 setprop ctl.start adbd
 i=0
@@ -99,5 +85,5 @@ echo adb > "$C/strings/0x409/configuration" 2>/dev/null
 echo "$UDC" > "$G/UDC"
 [ "$(cat "$G/UDC")" = "$UDC" ] || { log_usb "failed=udc_bind"; exit 0; }
 setprop sys.usb.state adb
-log_usb "bound=adb_acm udc=$UDC ready=$READY pid=4ee8 adbd=$(getprop init.svc.adbd) console=$(cat "$A/console" 2>/dev/null)"
+log_usb "bound=adb-only udc=$UDC ready=$READY pid=4ee7 adbd=$(getprop init.svc.adbd)"
 exit 0
