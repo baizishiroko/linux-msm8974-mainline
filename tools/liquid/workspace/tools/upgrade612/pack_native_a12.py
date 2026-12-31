@@ -46,8 +46,9 @@ def main():
                         help="build a flashed boot partition image without rescue resets")
     args = parser.parse_args()
     if args.daily_boot:
-        require(not args.r28_baseline and not args.adb_acm,
-                "daily boot uses the stable serial console and its own baseline")
+        require(not args.r28_baseline and not args.serial_console,
+                "daily boot uses ADB+ACM and its own 640x360 baseline")
+        args.adb_acm = True
         args.maxcpus = 4
         args.rescue_seconds = 0
         args.adreno_trial = True
@@ -58,6 +59,8 @@ def main():
         require(args.mesa_trial and args.fb_divisor == 3 and args.rescue_seconds > 0,
                 "r28 baseline requires a temporary 640x360 Mesa trial")
     require(0 <= args.rescue_seconds <= 600, "invalid rescue timeout")
+    if not args.daily_boot and not args.adb_acm:
+        args.serial_console = True
     require(re.fullmatch(r"[a-z0-9_-]{1,24}", args.tag) is not None, "invalid tag")
     boot = args.build / "arch/arm/boot"
     config = (args.build / ".config").read_text().splitlines()
