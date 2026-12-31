@@ -93,8 +93,8 @@ def prepare(image, stage, output):
     subprocess.run(['e2fsck', '-fn', candidate], check=True)
 
 
-def build_patch_rescue(template, output):
-    """Repack the verified watch-patch ramdisk with just the three trial files."""
+def build_patch_rescue(template, output, *, helper=None):
+    """Repack the verified watch-patch ramdisk with the staged files."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from pack_boot import pack_image, parse_image
     from build_rescue_boot import read_cpio, write_cpio
@@ -105,8 +105,15 @@ def build_patch_rescue(template, output):
     if 'sbin/lqblk' not in names or 'lq_patch.list' not in names:
         raise ValueError('expected a LIQUID watch-patch rescue')
     updates = {'lq_patch.list': (output / 'lq_patch.list').read_bytes()}
-    for i in range(3):
+    entries_list = updates['lq_patch.list'].decode().splitlines()
+    if not entries_list:
+        raise ValueError('empty patch')
+    for i, line in enumerate(entries_list):
+        if line.split()[1:] != [f'/lqstg_{i}']:
+            raise ValueError('unexpected stage name')
         updates[f'lqstg_{i}'] = (output / f'stage_{i}.bin').read_bytes()
+    if helper is not None:
+        updates['sbin/lqblk'] = helper.read_bytes()
     for name, data in updates.items():
         index = names[name]
         entries[index] = (*entries[index][:11], data)

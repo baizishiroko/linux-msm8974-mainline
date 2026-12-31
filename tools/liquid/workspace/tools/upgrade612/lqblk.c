@@ -77,11 +77,21 @@ static int replace_existing(const char *dst, const char *src)
     return 0;
 }
 
-static void apply_p12_patch(void)
+static void apply_p12_patch(const char *list)
 {
     char line[1024], report[8192];
     size_t roff = 0;
-    int fd = open("/dev/lq_patch.list", O_RDONLY);
+    char platform[32] = {0};
+    int id = open("/sys/devices/system/soc/soc0/hw_platform", O_RDONLY);
+    if (id < 0) return;
+    ssize_t n = read(id, platform, sizeof(platform) - 1);
+    close(id);
+    platform[strcspn(platform, "\r\n")] = 0;
+    if (n <= 0 || strcmp(platform, "Liquid")) {
+        write_result("P12_PATCH_FAIL platform\n");
+        return;
+    }
+    int fd = open(list, O_RDONLY | O_NOFOLLOW);
     if (fd < 0)
         return;
     if (mkdir("/dev/lqsystem", 0755) && errno != EEXIST) {
@@ -89,7 +99,7 @@ static void apply_p12_patch(void)
         write_result("P12_PATCH_FAIL mkdir\n");
         return;
     }
-    if (mount("/dev/block/mmcblk0p12", "/dev/lqsystem", "ext4", MS_NOSUID, "noload")) {
+    if (mount("/dev/block/mmcblk0p12", "/dev/lqsystem", "ext4", MS_NOSUID, NULL)) {
         close(fd);
         write_result("P12_PATCH_FAIL mount\n");
         return;
@@ -115,6 +125,7 @@ static void apply_p12_patch(void)
             if (rel[0] == '/' || strstr(rel, "..")) continue;
             if (strncmp(rel, "vendor/etc/", 11) != 0 &&
                 strncmp(rel, "system/etc/init/", 16) != 0 &&
+                strcmp(rel, "system/etc/vintf/compatibility_matrix.6.xml") != 0 &&
                 strcmp(rel, "vendor/build.prop") != 0 &&
                 strcmp(rel, "vendor/bin/liquid-usb-setup.sh") != 0)
                 continue;
@@ -151,7 +162,7 @@ static int apply_p12_patch_if_requested(void)
         return 0;
     last_mtime = st.st_mtime;
     last_size = st.st_size;
-    apply_p12_patch();
+    apply_p12_patch("/dev/lq_patch.list");
     return 1;
 }
 
@@ -204,7 +215,8 @@ int main(int argc, char **argv)
         }
         close(mfd);
         sync();
-        apply_p12_patch();
+        apply_p12_patch(access("/lq_patch.list", F_OK) == 0 ?
+                        "/lq_patch.list" : "/dev/lq_patch.list");
         int ofd = open("/dev/lq_id.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (ofd >= 0) {
             fchmod(ofd, 0644);

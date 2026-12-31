@@ -177,6 +177,9 @@ def summarize(serial: Path, elapsed: float) -> dict[str, object]:
         r"Watchdog:.*WATCHDOG KILLING SYSTEM PROCESS", text, re.I
     ))
     return {
+        "vintf_error": ("vendor interface is incompatible" in lower
+                        or "build fingerprint is not consistent" in lower
+                        or "vintfobject.verifywithoutavb() returns 1" in lower),
         "kernel_panic": "kernel panic" in lower,
         "ashmem_initialized": "ashmem: initialized" in text,
         "ashmem_errors": text.count("couldn't create ashmem"),
@@ -306,6 +309,7 @@ def main() -> int:
         and result["audio_hal_link_errors"] == 0
         and result["libstdc_missing_errors"] == 0
         and not result["kernel_panic"]
+        and not result["vintf_error"]
         and not result["qemu_exited_early"]
         and result["qemu_rc"] in (0, -signal.SIGTERM)
     )
