@@ -23,6 +23,7 @@ properties:
               - ti,bq20z45
               - ti,bq20z65
               - ti,bq20z75
+              - ti,bq28400
           - enum:
               - sbs,sbs-battery
       - items:
