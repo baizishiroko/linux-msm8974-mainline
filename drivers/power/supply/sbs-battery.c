@@ -192,6 +192,7 @@ static const enum power_supply_property sbs_properties[] = {
 
 /* Supports special manufacturer commands from TI BQ20Z65 and BQ20Z75 IC. */
 #define SBS_FLAGS_TI_BQ20ZX5		BIT(0)
+#define SBS_FLAGS_LIQUID_BQ28400	BIT(1)
 
 static const enum power_supply_property string_properties[] = {
 	POWER_SUPPLY_PROP_TECHNOLOGY,
@@ -841,6 +842,11 @@ static int sbs_get_chemistry(struct sbs_info *chip,
 {
 	const char *chemistry;
 
+	if (chip->flags & SBS_FLAGS_LIQUID_BQ28400) {
+		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
+		return 0;
+	}
+
 	if (chip->technology != -1) {
 		val->intval = chip->technology;
 		return 0;
@@ -989,6 +995,9 @@ static int sbs_get_property(struct power_supply *psy,
 
 	case POWER_SUPPLY_PROP_MODEL_NAME:
 	case POWER_SUPPLY_PROP_MANUFACTURER:
+		if (chip->flags & SBS_FLAGS_LIQUID_BQ28400)
+			return -ENODATA;
+
 		str = sbs_get_constant_string(chip, psp);
 		if (IS_ERR(str))
 			ret = PTR_ERR(str);
@@ -1136,6 +1145,16 @@ static int sbs_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	chip->flags = (uintptr_t)i2c_get_match_data(client);
+	/*
+	 * Variable-length SBS reads time out on LIQUID's QUP controller.
+	 * Use the pack's known Li-ion chemistry and omit optional strings
+	 * so a uevent never blocks on commands 0x20 through 0x22.
+	 */
+	if (IS_ENABLED(CONFIG_MSM8974_LIQUID_BRINGUP) &&
+	    of_machine_is_compatible("qcom,msm8974-liquid-bringup") &&
+	    of_device_is_compatible(client->dev.of_node, "ti,bq28400"))
+		chip->flags |= SBS_FLAGS_LIQUID_BQ28400;
+
 	chip->client = client;
 	psy_cfg.of_node = client->dev.of_node;
 	psy_cfg.drv_data = chip;
