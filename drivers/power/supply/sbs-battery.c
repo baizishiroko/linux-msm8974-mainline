@@ -603,10 +603,15 @@ static int sbs_get_battery_presence_and_health(
 		 * Report GOOD when no critical temperature/charge-fault alarm
 		 * is latched instead of UNKNOWN.
 		 */
-		if (ret & (0x1000 | 0x0800 | 0x0400))
-			val->intval = POWER_SUPPLY_HEALTH_OVERHEAT;
-		else
-			val->intval = POWER_SUPPLY_HEALTH_GOOD;
+		{
+			s32 temp = sbs_read_word_data(client, sbs_data[REG_TEMPERATURE].addr);
+
+			/* SBS temperature unit is 0.1K: 55C == 3281 (0.1K). */
+			if (temp > 3281 && (ret & 0x1000))
+				val->intval = POWER_SUPPLY_HEALTH_OVERHEAT;
+			else
+				val->intval = POWER_SUPPLY_HEALTH_GOOD;
+		}
 	} else { /* POWER_SUPPLY_PROP_HEALTH */
 		if (sbs_bat_needs_calibration(client)) {
 			val->intval = POWER_SUPPLY_HEALTH_CALIBRATION_REQUIRED;

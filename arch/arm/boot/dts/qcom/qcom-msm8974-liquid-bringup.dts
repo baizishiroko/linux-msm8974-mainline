@@ -162,7 +162,7 @@
 		reg = <0x4a>;
 		interrupt-parent = <&tlmm>;
 		/* CHG stays low while unread T5 messages remain. */
-		interrupts = <61 IRQ_TYPE_EDGE_FALLING>;
+		interrupts = <61 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&tlmm 60 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&touch_irq_default>;

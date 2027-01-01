@@ -1177,6 +1177,7 @@ static irqreturn_t mxt_process_messages(struct mxt_data *data)
 {
 	int total_handled, num_handled;
 	u8 count = data->last_message_count;
+	unsigned int batches;
 
 	if (count < 1 || count > data->max_reportid)
 		count = 1;
@@ -1184,22 +1185,26 @@ static irqreturn_t mxt_process_messages(struct mxt_data *data)
 	/* include final invalid message */
 	total_handled = mxt_read_and_process_messages(data, count + 1);
 	if (total_handled < 0)
-		return IRQ_NONE;
+		return IRQ_HANDLED;
 	/* if there were invalid messages, then we are done */
 	else if (total_handled <= count)
 		goto update_count;
 
-	/* keep reading two msgs until one is invalid or reportid limit */
-	do {
+	/*
+	 * CHG remains low until the message FIFO is drained to MXT_RPTID_NOMSG
+	 * (0xff). Drain in pairs until an invalid message is observed, with a
+	 * bounded batch count so a stuck FIFO cannot hang the IRQ thread.
+	 */
+	for (batches = 0; batches < 64; batches++) {
 		num_handled = mxt_read_and_process_messages(data, 2);
 		if (num_handled < 0)
-			return IRQ_NONE;
+			return IRQ_HANDLED;
 
 		total_handled += num_handled;
 
 		if (num_handled < 2)
 			break;
-	} while (total_handled < data->num_touchids);
+	}
 
 update_count:
 	data->last_message_count = total_handled;
@@ -2124,12 +2129,7 @@ static int mxt_initialize_input_device(struct mxt_data *data)
 	if (data->max_y == 0)
 		data->max_y = 1023;
 
-	/*
-	 * T9 firmware applies ORIENT itself and reports rotated coordinates
-	 * scaled to the configured X/Y ranges, so only swap ranges for T100
-	 * where the driver handles axis switching in software.
-	 */
-	if (data->xy_switch && data->multitouch != MXT_TOUCH_MULTI_T9)
+	if (data->xy_switch)
 		swap(data->max_x, data->max_y);
 
 	dev_info(dev, "Touchscreen size X%uY%u\n", data->max_x, data->max_y);
