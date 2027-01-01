@@ -255,7 +255,13 @@ static int rescue_kthread(void *unused)
 	int ticks = 0;
 	while (!kthread_should_stop()) {
 		if (persistent) {
+			static unsigned int pusb_ticks;
+
 			feed_lqlog();
+			pusb_ticks++;
+			if (pusb_ticks == 40 || pusb_ticks == 120 || pusb_ticks == 300 ||
+			    (pusb_ticks > 300 && pusb_ticks % 1200 == 0))
+				liquid_msm8974_usb_log_status();
 			msleep(500);
 			continue;
 		}

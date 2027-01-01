@@ -219,6 +219,11 @@ static struct drm_framebuffer *msm_framebuffer_init(struct drm_device *dev,
 			goto fail;
 		}
 
+		if (kms && !kms->aspace && !to_msm_bo(bos[i])->vram_node) {
+			DRM_DEV_ERROR(dev->dev, "non-VRAM GEM object for scanout without IOMMU\n");
+			ret = -EINVAL;
+			goto fail;
+		}
 		msm_fb->base.obj[i] = bos[i];
 	}
 

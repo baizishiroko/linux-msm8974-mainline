@@ -479,6 +479,18 @@ dtb_check_done:
 		add	r10, r10, #((reloc_code_end - restart + 256) & ~255)
 		bic	r10, r10, #255
 
+#ifdef CONFIG_ARCH_QCOM
+		/*
+		 * LIQUID aboot hardcodes ramdisk at 0x02000000 regardless of the
+		 * boot header. Place the relocated decompressor at 0x03000000
+		 * (clean RAM below the 0x05d00000 firmware carveout window, above
+		 * the inflated Image at 0x8000 and the initrd at 0x02000000, and
+		 * relative to r4's 128 MiB segment base, which is 0 on LIQUID).
+		 */
+		and	r10, r4, #0xf8000000
+		orr	r10, r10, #0x03000000
+#endif
+
 		/* Get start of code we want to copy and align it down. */
 		adr	r5, restart
 		bic	r5, r5, #31
@@ -616,6 +628,38 @@ not_relocated:	mov	r0, #0
 		 * That is indicated by the LSB in r4.
 		 * Do it now if so.
 		 */
+#ifdef CONFIG_ARM_APPENDED_DTB
+		/*
+		 * Preserve the appended DTB at 0x01e00000 (above the decompressed
+		 * Image at 0x8000 and below the 32 MiB initrd at 0x02000000) before
+		 * decompression overwrites r8. Runs with MMU/caches off.
+		 */
+		mov	r1, r8
+		ldr		ip, [r1]
+		rev		ip, ip
+		movw	lr, #0xfeed
+		movt	lr, #0xd00d
+		cmp		ip, lr
+		bne		liq_dtb_copy_done
+		mov	r3, r4
+		and	r3, r3, #0xf8000000
+		movw	ip, #0x0000
+		movt	ip, #0x01e0
+		orr		r3, r3, ip
+		mov		r0, r3
+		ldr		r2, [r1, #4]
+		rev		lr, r2
+		mov		r2, lr
+		add		r2, r2, #3
+		bic		r2, r2, #3
+liq_dtb_loop:
+		ldr		ip, [r1], #4
+		str		ip, [r0], #4
+		subs	r2, r2, #4
+		bhi		liq_dtb_loop
+		mov		r8, r3
+liq_dtb_copy_done:
+#endif
 		tst	r4, #1
 		bic	r4, r4, #1
 		blne	cache_on

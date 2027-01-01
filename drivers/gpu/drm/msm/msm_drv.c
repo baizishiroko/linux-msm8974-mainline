@@ -169,9 +169,10 @@ static int msm_init_vram(struct drm_device *dev)
 		unsigned long attrs = 0;
 		void *p;
 
+		size = PAGE_ALIGN(size);
 		priv->vram.size = size;
 
-		drm_mm_init(&priv->vram.mm, 0, (size >> PAGE_SHIFT) - 1);
+		drm_mm_init(&priv->vram.mm, 0, size >> PAGE_SHIFT);
 		spin_lock_init(&priv->vram.lock);
 
 		attrs |= DMA_ATTR_NO_KERNEL_MAPPING;

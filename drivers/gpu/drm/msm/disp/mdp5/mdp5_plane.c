@@ -216,6 +216,25 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 	if (ret)
 		return ret;
 
+	/*
+	 * A suspended-then-rolled-back commit can restore plane->state from a
+	 * snapshot taken before .prepare while global_state was already cleared.
+	 * Drop stale pipe pointers that global_state does not attribute to this
+	 * plane so new_hwpipe is recomputed and mdp5_pipe_assign repairs them.
+	 */
+	if (plane_enabled(state)) {
+		struct mdp5_global_state *gstate = mdp5_get_global_state(state->state);
+
+		if (IS_ERR(gstate))
+			return PTR_ERR(gstate);
+		if (mdp5_state->hwpipe &&
+		    gstate->hwpipe.hwpipe_to_plane[mdp5_state->hwpipe->idx] != plane)
+			mdp5_state->hwpipe = NULL;
+		if (mdp5_state->r_hwpipe &&
+		    gstate->hwpipe.hwpipe_to_plane[mdp5_state->r_hwpipe->idx] != plane)
+			mdp5_state->r_hwpipe = NULL;
+	}
+
 	if (plane_enabled(state)) {
 		unsigned int rotation;
 		const struct msm_format *format;
