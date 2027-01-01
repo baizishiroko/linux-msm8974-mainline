@@ -596,7 +596,18 @@ static int sbs_get_battery_presence_and_health(
 
 	if (psp == POWER_SUPPLY_PROP_PRESENT)
 		val->intval = 1; /* battery present */
-	else { /* POWER_SUPPLY_PROP_HEALTH */
+	else if (chip->flags & SBS_FLAGS_LIQUID_BQ28400) {
+		/*
+		 * BQ28400 BatteryStatus (0x16): bits 15..8 are alarm flags
+		 * (OVER_TEMP_ALARM = 0x1000, TERMINATE_CHARGE_ALARM = 0x0400).
+		 * Report GOOD when no critical temperature/charge-fault alarm
+		 * is latched instead of UNKNOWN.
+		 */
+		if (ret & (0x1000 | 0x0800 | 0x0400))
+			val->intval = POWER_SUPPLY_HEALTH_OVERHEAT;
+		else
+			val->intval = POWER_SUPPLY_HEALTH_GOOD;
+	} else { /* POWER_SUPPLY_PROP_HEALTH */
 		if (sbs_bat_needs_calibration(client)) {
 			val->intval = POWER_SUPPLY_HEALTH_CALIBRATION_REQUIRED;
 		} else {
