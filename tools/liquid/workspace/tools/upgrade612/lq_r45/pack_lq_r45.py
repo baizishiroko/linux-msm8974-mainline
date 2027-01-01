@@ -23,7 +23,7 @@ STAGE = STAGE
 
 WORK = Path('/root/r43_build')
 OUT_LOCAL = Path('/root/r43_out')
-FINAL_DIR = Path('/mnt/c/liq-audit/flash-newdev/r43')
+FINAL_DIR = Path('/tmp/lq_r45_packed')
 QCDT = Path('/root/lq-work/r36/qcdt.img')
 
 WORK.mkdir(parents=True, exist_ok=True)
@@ -219,14 +219,24 @@ image_size = (B / 'arch/arm/boot/Image').stat().st_size
 require(len(zimage) <= edata, f'zImage size {len(zimage)} exceeds _edata {edata:#x}')
 print(f'zImage size={len(zimage):#x}, _edata={edata:#x}, Image size={image_size:#x}')
 
+images.append((
+    'trial-r45-adb.img',
+    'g_serial.enable=0 ' + common_tail.replace('console=lqram', 'console=lqram maxcpus=4') +
+    'reboot=w panic=5 liquid_rescue.rescue_seconds=420 liquid_rescue.disarm_on_boot=1 liquid.build=r45a1',
+    False,
+))
+
 results = []
 for fname, cmdline, is_serial in images:
     cb = cmdline.encode('ascii')
     require(len(cb) < 512, f'{fname} cmdline too long: {len(cb)}')
     if not is_serial:
-        require('ttyGS0' not in cmdline and 'liquid_serial' not in cmdline, 'daily has serial flag')
-        require('g_serial.enable=0' in cmdline and 'liquid_rescue.persistent=1' in cmdline, 'daily flags')
-        require('liquid_rescue.disarm_on_boot=1' not in cmdline, 'daily must not disarm')
+        require('ttyGS0' not in cmdline and 'liquid_serial' not in cmdline, 'adb image has serial flag')
+        require('g_serial.enable=0' in cmdline, 'adb image needs g_serial.enable=0')
+        if 'persistent=1' in cmdline:
+            require('liquid_rescue.persistent=1' in cmdline and 'liquid_rescue.disarm_on_boot=1' not in cmdline, 'daily persistent flags')
+        else:
+            require('rescue_seconds=420' in cmdline and 'liquid_rescue.disarm_on_boot=1' in cmdline, 'adb trial rescue flags')
     else:
         require('console=ttyGS0' in cmdline and 'androidboot.liquid_serial=1' in cmdline, 'serial flags')
         require('liquid_rescue.persistent=1' not in cmdline and 'rescue_seconds=600' in cmdline, 'trial rescue flags')
