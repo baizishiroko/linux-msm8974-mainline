@@ -2285,9 +2285,11 @@ static int functionfs_bind(struct ffs_data *ffs, struct usb_composite_dev *cdev)
 	struct usb_gadget_strings **lang;
 	int first_id;
 
-	if (WARN_ON(ffs->state != FFS_ACTIVE
-		 || test_and_set_bit(FFS_FL_BOUND, &ffs->flags)))
+	if (ffs->state != FFS_ACTIVE ||
+	    test_and_set_bit(FFS_FL_BOUND, &ffs->flags)) {
+		pr_info("functionfs: bind rejected, state=%d\n", ffs->state);
 		return -EBADFD;
+	}
 
 	first_id = usb_string_ids_n(cdev, ffs->strings_count);
 	if (first_id < 0)

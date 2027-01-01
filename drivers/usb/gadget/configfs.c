@@ -285,23 +285,42 @@ static ssize_t gadget_dev_desc_UDC_store(struct config_item *item,
 		name[len - 1] = '\0';
 
 	mutex_lock(&gi->lock);
+	pr_info("usb-configfs: UDC store '%s' (cur='%s')\n",
+		name, gi->composite.gadget_driver.udc_name ?: "(none)");
+
+	/* Android's init.usb.configfs.rc writes "none" to unbind; treat it as "". */
+	if (!strcmp(name, "none"))
+		name[0] = '\0';
 
 	if (!strlen(name)) {
+		if (!gi->composite.gadget_driver.udc_name) {
+			kfree(name);
+			mutex_unlock(&gi->lock);
+			return len;
+		}
 		ret = unregister_gadget(gi);
 		if (ret)
 			goto err;
 		kfree(name);
 	} else {
 		if (gi->composite.gadget_driver.udc_name) {
+			/* Idempotent write from init property triggers or USB HAL. */
+			if (!strcmp(gi->composite.gadget_driver.udc_name, name)) {
+				kfree(name);
+				mutex_unlock(&gi->lock);
+				return len;
+			}
 			ret = -EBUSY;
 			goto err;
 		}
 		gi->composite.gadget_driver.udc_name = name;
 		ret = usb_gadget_register_driver(&gi->composite.gadget_driver);
 		if (ret) {
+			pr_info("usb-configfs: register UDC %s failed: %d\n", name, ret);
 			gi->composite.gadget_driver.udc_name = NULL;
 			goto err;
 		}
+		pr_info("usb-configfs: registered UDC %s ok\n", name);
 	}
 	mutex_unlock(&gi->lock);
 	return len;
