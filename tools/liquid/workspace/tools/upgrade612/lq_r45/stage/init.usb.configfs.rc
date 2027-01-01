@@ -1,0 +1,10 @@
+# LIQUID pure-ADB policy (r45): init manages adbd only; UDC bind is owned by
+# liquid-usb-setup.sh (initial) and liquid-usb-guard.sh (recovery), after ffs.ready=1.
+on property:sys.usb.config=adb && property:sys.usb.configfs=1
+    start adbd
+
+on property:sys.usb.config=none && property:sys.usb.configfs=1
+    stop adbd
+
+on property:init.svc.adbd=stopped
+    setprop sys.usb.ffs.ready 0

@@ -1,0 +1,71 @@
+# LIQUID MSM8974 A12 bring-up overrides (r45)
+
+service liquid_usb_setup /system/bin/sh /vendor/bin/liquid-usb-setup.sh
+    class core
+    user root
+    group root system shell
+    seclabel u:r:init:s0
+    oneshot
+    stdio_to_kmsg
+
+service liquid_keepawake /system/bin/sh /vendor/bin/liquid-keepawake.sh
+    class core
+    user root
+    group root system shell
+    seclabel u:r:init:s0
+    oneshot
+    stdio_to_kmsg
+
+service liquid_boot_report /system/bin/sh -c "getprop | grep -E 'sys.boot_completed|sys.usb|init.svc.adbd|init.svc.surfaceflinger|init.svc.zygote' > /dev/kmsg; cat /config/usb_gadget/g1/UDC > /dev/kmsg"
+    class core
+    user root
+    group root
+    seclabel u:r:init:s0
+    oneshot
+    disabled
+    stdio_to_kmsg
+
+service liquid_logcat /system/bin/logcat -b main,system,crash -v threadtime adbd:I UsbDeviceManager:I SurfaceFlinger:W AndroidRuntime:E ActivityManager:I *:W
+    class late_start
+    user root
+    group root log
+    seclabel u:r:init:s0
+    disabled
+    stdio_to_kmsg
+
+service liquid_usb_guard /system/bin/sh /vendor/bin/liquid-usb-guard.sh
+    user root
+    group root system shell
+    seclabel u:r:init:s0
+    stdio_to_kmsg
+
+service lq_serial_shell /system/bin/sh /vendor/bin/liquid-serial-shell.sh
+    user root
+    group root shell
+    seclabel u:r:su:s0
+    disabled
+    stdio_to_kmsg
+
+on early-init
+    setprop debug.sf.nobootanimation 1
+    setprop sys.use_memfd true
+    setprop sys.usb.configfs 1
+    setprop sys.usb.config none
+    write /sys/power/wake_lock lq_boot_keep
+
+on init
+    setprop sys.use_memfd true
+    setprop sys.usb.configfs 1
+
+on init && property:ro.boot.liquid_serial=1
+    stop console
+
+on post-fs-data
+    start liquid_usb_setup
+    start liquid_keepawake
+    start liquid_usb_guard
+    start liquid_logcat
+
+on property:sys.boot_completed=1
+    write /dev/kmsg LQ_ANDROID_BOOT_COMPLETED=1
+    start liquid_boot_report
