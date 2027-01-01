@@ -2124,7 +2124,12 @@ static int mxt_initialize_input_device(struct mxt_data *data)
 	if (data->max_y == 0)
 		data->max_y = 1023;
 
-	if (data->xy_switch)
+	/*
+	 * T9 firmware applies ORIENT itself and reports rotated coordinates
+	 * scaled to the configured X/Y ranges, so only swap ranges for T100
+	 * where the driver handles axis switching in software.
+	 */
+	if (data->xy_switch && data->multitouch != MXT_TOUCH_MULTI_T9)
 		swap(data->max_x, data->max_y);
 
 	dev_info(dev, "Touchscreen size X%uY%u\n", data->max_x, data->max_y);

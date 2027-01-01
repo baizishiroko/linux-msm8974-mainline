@@ -63,6 +63,13 @@
 					mnt_flags = "nosuid,nodev,noatime,errors=continue";
 					fsmgr_flags = "wait,nofail";
 				};
+				cache {
+					compatible = "android,cache";
+					dev = "/dev/block/platform/soc/f9824900.mmc/by-name/cache";
+					type = "ext4";
+					mnt_flags = "nosuid,nodev,errors=continue";
+					fsmgr_flags = "wait,nofail";
+				};
 			};
 		};
 	};
@@ -155,7 +162,7 @@
 		reg = <0x4a>;
 		interrupt-parent = <&tlmm>;
 		/* CHG stays low while unread T5 messages remain. */
-		interrupts = <61 IRQ_TYPE_LEVEL_LOW>;
+		interrupts = <61 IRQ_TYPE_EDGE_FALLING>;
 		reset-gpios = <&tlmm 60 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&touch_irq_default>;
@@ -176,6 +183,15 @@
 		compatible = "ti,bq28400", "sbs,sbs-battery";
 		reg = <0x0b>;
 		sbs,i2c-retry-count = <2>;
+	};
+
+	charger@2b {
+		compatible = "summit,smb350-charger";
+		reg = <0x2b>;
+		stat-gpio = <&pm8941_gpios 30 GPIO_ACTIVE_LOW>;
+		chg-en-gpio = <&pm8941_gpios 10 GPIO_ACTIVE_LOW>;
+		chg-susp-gpio = <&pm8941_gpios 13 GPIO_ACTIVE_LOW>;
+		status = "okay";
 	};
 };
 

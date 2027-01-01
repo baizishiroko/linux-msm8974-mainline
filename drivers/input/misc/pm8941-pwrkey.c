@@ -173,7 +173,6 @@ static irqreturn_t pm8941_pwrkey_irq(int irq, void *_data)
 		pwrkey->sw_debounce_end_time = ktime_add_us(ktime_get(),
 						pwrkey->sw_debounce_time_us);
 
-	/*
 	/* Ignore spurious interrupts when the real line level has not changed. */
 	if (!!sts == pwrkey->last_status)
 		return IRQ_HANDLED;
