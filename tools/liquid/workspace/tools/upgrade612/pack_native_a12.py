@@ -104,12 +104,11 @@ def main():
     if "CONFIG_DRM_MSM_MDP5=y" in config:
         # Double buffering triggers RenderEngine faults with A12's default
         # gralloc. Use the single-buffer copy path without a VT cursor.
-        # MDP5 has no display IOMMU on LIQUID. Its VRAM pool backs all
-        # GEM allocations, including FD330 tiles and Android DMA buffers.
-        vram = 160 if args.mesa_trial and not args.r28_baseline else 64
-        display = f"msm.vram={vram}m vt.global_cursor_default=0 "
-        if args.r28_baseline:
-            display += "consoleblank=0 "
+        # Non-scanout GEM buffers now live in shmem; only scanout/framebuffer
+        # objects use VRAM (allocated from the CMA pool). Keep 64m VRAM and
+        # 256m CMA as verified on device, and disable VT console blanking.
+        vram = 64
+        display = f"msm.vram={vram}m cma=256m vt.global_cursor_default=0 consoleblank=0 "
     if args.adreno_trial:
         require(display and "CONFIG_ARM_SMMU=y" in config, "A330 requires MDP5 and SMMU")
         display += "firmware_class.path=/vendor/firmware "
