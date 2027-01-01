@@ -1,4 +1,4 @@
-# LIQUID MSM8974 A12 bring-up overrides (r45)
+# LIQUID MSM8974 A12 bring-up overrides (r45r1)
 
 service liquid_usb_setup /system/bin/sh /vendor/bin/liquid-usb-setup.sh
     class core
@@ -6,6 +6,7 @@ service liquid_usb_setup /system/bin/sh /vendor/bin/liquid-usb-setup.sh
     group root system shell
     seclabel u:r:init:s0
     oneshot
+    disabled
     stdio_to_kmsg
 
 service liquid_keepawake /system/bin/sh /vendor/bin/liquid-keepawake.sh
@@ -14,6 +15,7 @@ service liquid_keepawake /system/bin/sh /vendor/bin/liquid-keepawake.sh
     group root system shell
     seclabel u:r:init:s0
     oneshot
+    disabled
     stdio_to_kmsg
 
 service liquid_boot_report /system/bin/sh -c "getprop | grep -E 'sys.boot_completed|sys.usb|init.svc.adbd|init.svc.surfaceflinger|init.svc.zygote' > /dev/kmsg; cat /config/usb_gadget/g1/UDC > /dev/kmsg"
@@ -37,6 +39,7 @@ service liquid_usb_guard /system/bin/sh /vendor/bin/liquid-usb-guard.sh
     user root
     group root system shell
     seclabel u:r:init:s0
+    disabled
     stdio_to_kmsg
 
 service lq_serial_shell /system/bin/sh /vendor/bin/liquid-serial-shell.sh
@@ -64,6 +67,8 @@ on post-fs-data
     start liquid_usb_setup
     start liquid_keepawake
     start liquid_usb_guard
+
+on post-fs-data && property:ro.boot.liquid_serial=1
     start liquid_logcat
 
 on property:sys.boot_completed=1

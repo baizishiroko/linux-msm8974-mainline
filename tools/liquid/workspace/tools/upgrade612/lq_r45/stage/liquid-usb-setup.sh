@@ -87,8 +87,7 @@ setprop sys.usb.config adb
 setprop persist.sys.usb.config adb
 setprop sys.usb.ffs.ready 0
 
-# Start adbd and wait until it has written FFS descriptors/strings (ffs.ready=1).
-start adbd
+# sys.usb.config=adb trigger in init.usb.configfs.rc starts adbd.
 i=0
 while [ "$i" -lt 75 ]; do
     R=$(getprop sys.usb.ffs.ready)
