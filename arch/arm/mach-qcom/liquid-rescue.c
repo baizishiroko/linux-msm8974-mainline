@@ -63,10 +63,13 @@ static int scm_atomic1(u32 svc, u32 cmd, u32 a1);
 static int rescue_seconds = 120;
 static int rescue_usb_poke;
 static bool persistent;
+static bool disarm_on_boot = true;
 module_param(persistent, bool, 0444);
 MODULE_PARM_DESC(persistent, "bypass rescue watchdog and reboot overrides for flashed boot images");
 module_param(rescue_usb_poke, int, 0644);
 module_param(rescue_seconds, int, 0644);
+module_param(disarm_on_boot, bool, 0444);
+MODULE_PARM_DESC(disarm_on_boot, "disarm rescue watchdog automatically on LQ_ANDROID_BOOT_COMPLETED");
 
 
 static void clear_dload_set_reason(u32 reason)
@@ -109,7 +112,7 @@ static void feed_lqlog(void)
 		if (!kmsg_dump_get_line(&lql_iter, true, tmp, sizeof(tmp), &len) || !len)
 			break;
 		if (!persistent &&
-		    (strstr(tmp, "LQ_ANDROID_BOOT_COMPLETED") ||
+		    ((disarm_on_boot && strstr(tmp, "LQ_ANDROID_BOOT_COMPLETED")) ||
 		     strstr(tmp, "LQ_DISARM_RESCUE"))) {
 			rescue_seconds = 0;
 			if (wdt_va) {
@@ -147,14 +150,32 @@ static int sys_off_rescue_cb(struct sys_off_data *data)
 	 * IMEM reason by syscon-reboot-mode, PS_HOLD by msm-poweroff (prio 128).
 	 * Only disarm the KPSS watchdog here and never touch SPMI directly.
 	 */
+	u32 imem_reason = REASON_NORMAL;
+
+	if (data && data->cmd) {
+		if (!strncmp(data->cmd, "bootloader", 10) ||
+		    !strncmp(data->cmd, "fastboot", 8))
+			imem_reason = REASON_FASTBOOT;
+		else if (!strncmp(data->cmd, "recovery", 8))
+			imem_reason = REASON_RECOVERY;
+	}
 	restarting = true;
 	if (wdt_va) {
 		writel(0, wdt_va + 0x08);
 		wmb();
 	}
-	scm_atomic2(1, 0x9, 1, 0);
-	pr_emerg("LQRESCUE: sys_off restart cmd=%s (PMIC/reboot-mode/PS_HOLD clean path)\n",
-		 data && data->cmd ? data->cmd : "(null)");
+	/* Write exact IMEM reason after reboot_notifier_list (prio 0) and before
+	 * msm-poweroff PS_HOLD (prio 128). Never touch PMIC regs here.
+	 */
+	if (imem_va) {
+		writel(0, imem_va + IMEM_DLOAD0);
+		writel(0, imem_va + IMEM_DLOAD1);
+		writel(imem_reason, imem_va + IMEM_REASON);
+		wmb();
+	}
+	pr_emerg("LQRESCUE: sys_off restart cmd=%s imem=%#x readback=%#x\n",
+		 data && data->cmd ? data->cmd : "(null)", imem_reason,
+		 imem_va ? readl(imem_va + IMEM_REASON) : 0);
 	return NOTIFY_DONE;
 }
 
@@ -216,7 +237,7 @@ static ssize_t rescue_seconds_store(struct kobject *kobj, struct kobj_attribute 
 			writel(1, wdt_va + 0x08);
 			wmb();
 		}
-		clear_dload_set_reason(REASON_FASTBOOT);
+		clear_dload_set_reason(REASON_NORMAL);
 	}
 	return count;
 }
@@ -232,8 +253,6 @@ static struct attribute_group lq_group = { .attrs = lq_attrs };
 static int rescue_kthread(void *unused)
 {
 	int ticks = 0;
-	unsigned long start_jiffies = jiffies;
-	long timeout_ticks = 0;
 	while (!kthread_should_stop()) {
 		if (persistent) {
 			feed_lqlog();
@@ -244,18 +263,25 @@ static int rescue_kthread(void *unused)
 			msleep(50);
 			continue;
 		}
-		if (rescue_seconds > 0) {
-			clear_dload_set_reason(REASON_FASTBOOT);
+		if (rescue_seconds > 0 && !restarting) {
 			pet_hw_wdt();
 		}
 		feed_lqlog();
 
-		timeout_ticks = msecs_to_jiffies((unsigned long)rescue_seconds * 1000L);
-		if (rescue_seconds > 0 &&
-		    time_after(jiffies, start_jiffies + timeout_ticks)) {
-			pr_emerg("LQRESCUE: timeout (%d s) reached, hard resetting to bootloader\n",
-				 rescue_seconds);
-			rescue_reboot_bootloader();
+		/* countdown semantics: rescue_seconds is remaining seconds until rescue reboot */
+		{
+			static int dec_acc;
+			dec_acc += 200;
+			if (dec_acc >= 1000) {
+				dec_acc = 0;
+				if (rescue_seconds > 0) {
+					rescue_seconds--;
+					if (rescue_seconds == 0) {
+						pr_emerg("LQRESCUE: countdown expired, hard resetting to bootloader\n");
+						rescue_reboot_bootloader();
+					}
+				}
+			}
 		}
 		ticks++;
 		msleep(200);
@@ -350,15 +376,18 @@ static int __init rescue_early_init(void)
 		wmb();
 	}
 
+	scm_rc = scm_atomic2(1 /* SCM_SVC_BOOT */, 0x9 /* WDOG_DEBUG_BOOT_PART */, 1, 0);
+	/* Always clear stale dload/fastboot cookies at early boot. During a normal
+	 * reboot, sys_off_rescue_cb writes the exact IMEM reason just before PS_HOLD.
+	 * Writing REASON_FASTBOOT during normal uptime was what made an unexpected
+	 * reset or hard power-off drop straight into fastboot.
+	 */
+	clear_dload_set_reason(REASON_NORMAL);
 	if (persistent) {
-		scm_rc = scm_atomic2(1, 0x9, 1, 0);
-		pr_emerg("LQRESCUE: persistent daily mode: KPSS WDT off, TZ scm=%d, PMIC/IMEM untouched\n",
+		pr_emerg("LQRESCUE: persistent daily mode: KPSS WDT off, TZ scm=%d, IMEM reason cleared to normal\n",
 			 scm_rc);
 		return 0;
 	}
-
-	scm_rc = scm_atomic2(1 /* SCM_SVC_BOOT */, 0x9 /* WDOG_DEBUG_BOOT_PART */, 1, 0);
-	clear_dload_set_reason(REASON_FASTBOOT);
 	if (wdt_va && rescue_seconds > 0) {
 		writel(0, wdt_va + 0x08);
 		writel(1, wdt_va + 0x04);
