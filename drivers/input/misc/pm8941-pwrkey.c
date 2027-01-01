@@ -121,12 +121,10 @@ static int pm8941_reboot_notify(struct notifier_block *nb,
 		break;
 	case SYS_RESTART:
 	default:
-		if (reboot_mode == REBOOT_WARM ||
-		    (unused && (!strncmp(unused, "bootloader", 10) ||
-				!strncmp(unused, "fastboot", 8))))
-			reset_type = PON_PS_HOLD_TYPE_WARM_RESET;
-		else
-			reset_type = PON_PS_HOLD_TYPE_HARD_RESET;
+		/* Stock 3.4 msm_restart_prepare() always configures WARM_RESET
+		 * before lowering PS_HOLD; HARD_RESET on this PMIC/board loops.
+		 */
+		reset_type = PON_PS_HOLD_TYPE_WARM_RESET;
 		break;
 	}
 

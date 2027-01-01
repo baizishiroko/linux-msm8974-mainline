@@ -52,8 +52,10 @@ def main():
         args.maxcpus = 4
         args.adreno_trial = True
         args.mesa_trial = True
-        args.fb_divisor = 3
-        args.r28_baseline = True
+        # Daily ADB uses native 1920x1080 fbdev (divisor 1) with 160 MiB VRAM;
+        # only opt into scaled fbdev when --r28-baseline is explicitly given.
+        if args.r28_baseline:
+            args.fb_divisor = 3
         if not args.serial_console:
             args.rescue_seconds = 0
         elif args.rescue_seconds <= 0:
