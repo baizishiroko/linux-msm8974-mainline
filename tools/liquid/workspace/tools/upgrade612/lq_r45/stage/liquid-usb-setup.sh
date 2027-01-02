@@ -1,4 +1,11 @@
 #!/system/bin/sh
+# Ensure BootReceiver tracefs instance exists on 32-bit-only LIQUID (prevents RescueParty WTF).
+mkdir /sys/kernel/tracing/instances/bootreceiver 2>/dev/null
+chmod 0755 /sys/kernel/tracing /sys/kernel/tracing/instances 2>/dev/null
+chown -R system:system /sys/kernel/tracing/instances/bootreceiver 2>/dev/null
+chmod 0700 /sys/kernel/tracing/instances/bootreceiver 2>/dev/null
+echo 1 > /sys/kernel/tracing/instances/bootreceiver/buffer_size_kb 2>/dev/null
+echo 1 > /sys/kernel/tracing/instances/bootreceiver/events/error_report/error_report_end/enable 2>/dev/null
 # LIQUID USB policy (r45): synchronous, no background subshells.
 log_usb() { echo "LQ_USB $*" > /dev/kmsg; }
 

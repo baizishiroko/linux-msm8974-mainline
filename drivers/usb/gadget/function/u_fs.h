@@ -197,7 +197,7 @@ struct ffs_data {
 
 	/* Events & such. */
 	struct {
-		u8				types[4];
+		u8				types[16];
 		unsigned short			count;
 		/* XXX REVISIT need to update it in some places, or do we? */
 		unsigned short			can_stall;

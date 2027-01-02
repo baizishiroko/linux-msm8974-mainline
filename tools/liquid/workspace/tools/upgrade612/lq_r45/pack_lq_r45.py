@@ -316,10 +316,14 @@ for fname, cmdline, is_serial in images:
     app_path = WORK / (fname + '.kernel')
     app_path.write_bytes(appended)
     out_img = OUT_LOCAL / fname
+    # dt_size must stay 0 so aboot normal-flash boot uses the appended DTB,
+    # just like fastboot boot. Embedding QCDT makes flashed boots fail DTB lookup.
+    empty_dt = WORK / 'empty-dt.bin'
+    empty_dt.write_bytes(b'')
     pack_image(
         kernel_path=app_path,
         ramdisk_path=rd_path,
-        dt_path=QCDT,
+        dt_path=empty_dt,
         output_path=out_img,
         cmdline=cmdline,
         kernel_addr=0x8000,
@@ -334,7 +338,7 @@ for fname, cmdline, is_serial in images:
     h, parts = parse_image(out_img)
     require(h['id_matches_payload'] is True, f'{fname} header id mismatch')
     require(h['cmdline'] == cmdline, f'{fname} header cmdline mismatch')
-    require(parts[0] == appended and parts[1] == rd_gz and parts[2] == b'' and parts[3] == qcdt, f'{fname} payload mismatch')
+    require(parts[0] == appended and parts[1] == rd_gz and parts[2] == b'' and parts[3] == b'' and h['dt_size'] == 0, f'{fname} payload mismatch (dt_size must be 0)')
     require(h['kernel_addr'] == 0x8000 and h['ramdisk_addr'] == 0x02000000 and h['tags_addr'] == 0x01E00000, 'header addrs')
 
     # Extract appended DTB from image kernel payload and verify /chosen

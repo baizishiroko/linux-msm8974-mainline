@@ -10,6 +10,10 @@
 #include <linux/console.h>
 #include <linux/string.h>
 #include <linux/of.h>
+#include <linux/debugfs.h>
+#include <linux/seq_file.h>
+#include <linux/fs.h>
+#include <linux/uaccess.h>
 
 #define LQR_PHYS       0x7e100000UL
 #define LQR_SIZE       (1 * 1024 * 1024)
@@ -64,6 +68,87 @@ static struct console lqr_console = {
 	.index = -1,
 };
 
+
+static ssize_t lq_lqr2_read(struct file *filp, char __user *ubuf, size_t count, loff_t *ppos)
+{
+	u32 total = lqr2_base ? readl(lqr2_base + 8) : 0;
+	char *kbuf;
+	ssize_t ret = 0;
+	size_t chunk, done = 0;
+
+	if (!lqr2_base)
+		return -ENODEV;
+	if (total > LQR2_BODY)
+		total = LQR2_BODY;
+	chunk = min_t(size_t, count, 65536);
+	kbuf = kmalloc(chunk, GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
+	while (done < count && *ppos < total) {
+		size_t n = min_t(size_t, chunk, total - *ppos);
+
+		memcpy_fromio(kbuf, lqr2_base + LQR2_HDR + *ppos, n);
+		if (copy_to_user(ubuf + done, kbuf, n)) {
+			ret = done ? (ssize_t)done : -EFAULT;
+			break;
+		}
+		*ppos += n;
+		done += n;
+	}
+	kfree(kbuf);
+	return ret;
+}
+
+
+static ssize_t lql_lqlog_read(struct file *filp, char __user *ubuf, size_t count, loff_t *ppos)
+{
+	void __iomem *base = ioremap(0x7e800000UL, 0x100000 + 4096);
+	u32 total;
+	char *kbuf;
+	size_t done = 0, chunk;
+
+	if (!base)
+		return -ENOMEM;
+	total = readl(base + 8);
+	if (total > 0x100000) {
+		iounmap(base);
+		return -EIO;
+	}
+	while (done < count && *ppos < total) {
+		chunk = min_t(size_t, count - done, 65536);
+		if (chunk > total - *ppos)
+			chunk = total - *ppos;
+		kbuf = kmalloc(chunk, GFP_KERNEL);
+		if (!kbuf) {
+			iounmap(base);
+			return done ? (ssize_t)done : -ENOMEM;
+		}
+		memcpy_fromio(kbuf, base + 4096 + *ppos, chunk);
+		if (copy_to_user(ubuf + done, kbuf, chunk)) {
+			kfree(kbuf);
+			iounmap(base);
+			return done ? (ssize_t)done : -EFAULT;
+		}
+		kfree(kbuf);
+		*ppos += chunk;
+		done += chunk;
+	}
+	iounmap(base);
+	return (ssize_t)done;
+}
+
+static const struct file_operations lq_lqlog_fops = {
+	.owner = THIS_MODULE,
+	.read = lql_lqlog_read,
+	.llseek = default_llseek,
+};
+
+static const struct file_operations lq_lqr2_fops = {
+	.owner = THIS_MODULE,
+	.read = lq_lqr2_read,
+	.llseek = default_llseek,
+};
+
 static int __init lqr_init(void)
 {
 	if (!of_machine_is_compatible("qcom,msm8974-liquid-bringup"))
@@ -99,3 +184,13 @@ static int __init lqr_init(void)
 	return 0;
 }
 console_initcall(lqr_init);
+
+static int __init lqr_debugfs_init(void)
+{
+	if (!of_machine_is_compatible("qcom,msm8974-liquid-bringup"))
+		return 0;
+	debugfs_create_file("lq_lqr2", 0444, NULL, NULL, &lq_lqr2_fops);
+	debugfs_create_file("lq_lqlog", 0444, NULL, NULL, &lq_lqlog_fops);
+	return 0;
+}
+late_initcall(lqr_debugfs_init);

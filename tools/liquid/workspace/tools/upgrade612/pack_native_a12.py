@@ -183,10 +183,15 @@ def main():
     require(tags + qcdt.stat().st_size <= start and end <= 0x05D00000, "ramdisk exceeds RAM window")
 
     image = dest / "boot.img"
+    # Never place a QCDT blob in the legacy dt field of the boot header:
+    # LIQUID aboot then validates/selects from that QCDT instead of copying the
+    # appended bring-up DTB to tags_addr (which only fastboot boot falls back to).
+    empty_dt = dest / "empty-dt.bin"
+    empty_dt.write_bytes(b"")
     pack_image(
         kernel_path=appended_path,
         ramdisk_path=ramdisk,
-        dt_path=qcdt,
+        dt_path=empty_dt,
         output_path=image,
         cmdline=cmdline,
         kernel_addr=kernel_addr,
@@ -199,7 +204,8 @@ def main():
     require(image.stat().st_size <= 16 << 20, "boot image exceeds 16 MiB partition")
     require(header["id_matches_payload"], "boot image id mismatch")
     require(header["cmdline"] == cmdline, "boot header cmdline mismatch")
-    require(parts[:4] == (appended, ramdisk.read_bytes(), b"", qcdt.read_bytes()), "payload mismatch")
+    require(parts[:4] == (appended, ramdisk.read_bytes(), b"", b"") and header["dt_size"] == 0,
+            "payload mismatch (dt_size must be 0 to use appended DTB)")
     meta = {
         "tag": args.tag,
         "release": release,
